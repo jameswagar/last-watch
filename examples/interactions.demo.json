@@ -1,0 +1,56 @@
+[
+  {
+    "id": "1",
+    "person": "beeper:Signal:@maya:example.org",
+    "name": "Maya Chen",
+    "at": "2026-12-03T15:00:00Z",
+    "outbound": false,
+    "network": "Signal",
+    "chat_id": "!mayaroom:example.org"
+  },
+  {
+    "id": "2",
+    "person": "beeper:Signal:@maya:example.org",
+    "name": "Maya Chen",
+    "at": "2026-12-04T15:00:00Z",
+    "outbound": true,
+    "network": "Signal",
+    "chat_id": "!mayaroom:example.org"
+  },
+  {
+    "id": "3",
+    "person": "beeper:Signal:@maya:example.org",
+    "name": "Maya Chen",
+    "at": "2026-12-05T15:00:00Z",
+    "outbound": false,
+    "network": "Signal",
+    "chat_id": "!mayaroom:example.org"
+  },
+  {
+    "id": "4",
+    "person": "beeper:Signal:@maya:example.org",
+    "name": "Maya Chen",
+    "at": "2026-12-06T15:00:00Z",
+    "outbound": true,
+    "network": "Signal",
+    "chat_id": "!mayaroom:example.org"
+  },
+  {
+    "id": "5",
+    "person": "beeper:Signal:@maya:example.org",
+    "name": "Maya Chen",
+    "at": "2026-12-07T15:00:00Z",
+    "outbound": false,
+    "network": "Signal",
+    "chat_id": "!mayaroom:example.org"
+  },
+  {
+    "id": "6",
+    "person": "beeper:Signal:@maya:example.org",
+    "name": "Maya Chen",
+    "at": "2026-12-08T15:00:00Z",
+    "outbound": true,
+    "network": "Signal",
+    "chat_id": "!mayaroom:example.org"
+  }
+]

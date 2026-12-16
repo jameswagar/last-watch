@@ -1,0 +1,70 @@
+<!doctype html><meta charset="utf-8"><title>LinkedIn activity fixture (synthetic people; structure mirrors the live feed)</title>
+<main>
+<!-- 1. A reshare: commentary with tagged company and people, plus the shared post with a photo. -->
+<div role="listitem" id="reshare"><div>
+  <h2><span>Feed post</span></h2>
+  <div>
+    <a href="https://www.linkedin.com/in/ada-example/"><figure><img alt="View Ada Example’s profile" src="https://media.licdn.com/dms/image/v2/A/profile-displayphoto-shrink_100_100/a" width="100" height="100"></figure></a>
+    <div>
+      <a href="https://www.linkedin.com/in/ada-example/"><div>Ada Example</div><div> • 1st</div></a>
+      <div><span>Head of Growth</span></div>
+      <div><span>3w •<span> </span><svg aria-hidden="false" width="16" height="16"></svg></span></div>
+    </div>
+  </div>
+  <div>
+    <span>The whole Acme team is delivering. Thanks <a href="https://www.linkedin.com/in/joe-shared/"><strong>Joe Shared</strong></a> and <a href="https://www.linkedin.com/in/bo-tag/"><strong>Bo Tag</strong></a>. <a href="https://www.linkedin.com/company/acme-co/"><strong>Acme</strong></a> is great.</span>
+    <button><span><span>…</span><span>more</span></span></button>
+  </div>
+  <div>
+    <div>
+      <a href="https://www.linkedin.com/in/joe-shared/"><figure><img alt="View Joe Shared’s profile" src="https://media.licdn.com/dms/image/v2/B/profile-displayphoto-scale_100_100/b" width="100" height="100"></figure></a>
+      <div>
+        <a href="https://www.linkedin.com/in/joe-shared/"><div>Joe Shared</div><div> • 2nd</div></a>
+        <div><span>CEO at Acme</span></div>
+        <div><a href="https://www.linkedin.com/safety/go/?url=x">Visit my website</a></div>
+        <div><span>3w •<span> </span><svg aria-hidden="false" width="16" height="16"></svg></span></div>
+      </div>
+    </div>
+    <a href="https://www.linkedin.com/feed/update/urn:li:share:111/"><span>Excellent week in New York. Board met with <a href="https://www.linkedin.com/company/capital-fund/">Capital Fund</a> and <a href="https://www.linkedin.com/in/bo-tag/">Bo Tag</a>.</span></a>
+    <a href="https://www.linkedin.com/in/ada-example/recent-activity/all/"><figure><img alt="View image" src="https://media.licdn.com/dms/image/v2/C/feedshare-shrink_160/x?e=1798675200&amp;v=beta&amp;t=sig" width="600" height="799"></figure></a>
+  </div>
+  <div>
+    <a href="https://www.linkedin.com/in/ada-example/recent-activity/all/"><div>7 reactions</div></a>
+    <button>Like</button><button>Comment</button><button>Repost</button><button>Send</button>
+  </div>
+</div></div>
+
+<!-- 2. A plain original post with no extras. -->
+<div role="listitem" id="plain"><div>
+  <h2><span>Feed post</span></h2>
+  <div><a href="https://www.linkedin.com/in/ada-example/"><div>Ada Example</div><div> • 1st</div></a><div><span>Head of Growth</span></div><div><span>1mo •</span></div></div>
+  <div><span>We moved offices this week!</span></div>
+  <div><a href="https://www.linkedin.com/in/ada-example/recent-activity/all/"><div>3 reactions</div></a><button>Like</button></div>
+</div></div>
+
+<!-- 3. A photo post whose text is short, with a tagged company only. -->
+<div role="listitem" id="photo"><div>
+  <h2><span>Feed post</span></h2>
+  <div><a href="https://www.linkedin.com/in/ada-example/"><div>Ada Example</div><div> • 1st</div></a><div><span>Head of Growth</span></div><div><span>2w •</span></div></div>
+  <div><span>Great day at <a href="https://www.linkedin.com/company/acme-co/"><strong>Acme</strong></a></span></div>
+  <div><a href="https://www.linkedin.com/in/ada-example/recent-activity/all/"><img alt="Team at the offsite" src="https://media.licdn.com/dms/image/v2/D/feedshare-shrink_160/y?e=1798675200&amp;t=s" width="600" height="400"></a></div>
+  <div><a href="https://www.linkedin.com/in/ada-example/recent-activity/all/"><div>3 reactions</div></a><button>Like</button></div>
+</div></div>
+
+<!-- 4. An instant repost with no commentary of its own: not Ada's words, so never collected as her post. -->
+<div role="listitem" id="repost"><div>
+  <h2><span>Feed post</span></h2>
+  <div><span>Ada Example reposted this</span></div>
+  <div><a href="https://www.linkedin.com/in/joe-shared/"><div>Joe Shared</div></a><div><span>3w •<span> </span><svg aria-hidden="false" width="16" height="16"></svg></span></div></div>
+  <div><span>Something Joe said.</span></div>
+</div></div>
+</main>
+<script>
+  // Mimic LinkedIn: "… more" expands in place and the button goes away.
+  document.querySelectorAll('button').forEach(b => {
+    if (/more/.test(b.innerText)) b.addEventListener('click', () => {
+      b.previousElementSibling.append(' And here is the rest of the commentary.');
+      b.remove();
+    });
+  });
+</script>

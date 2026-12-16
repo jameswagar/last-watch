@@ -1,0 +1,35 @@
+<!doctype html><meta charset="utf-8"><title>X timeline fixture (synthetic; structure mirrors the live site)</title>
+<main>
+<!-- 1. A quote tweet with a photo, a mention, and a hashtag. -->
+<article data-testid="tweet" id="quote"><div>
+  <div data-testid="User-Name"><div><span>Ada Example</span></div><div><span>@adaexample</span></div></div>
+  <a href="https://x.com/adaexample/status/1001"><time datetime="2026-12-01T08:00:00.000Z">Dec 1</time></a>
+  <div data-testid="tweetText"><span>Great talk with </span><a href="/bo_tag"><span style="display:block">@bo_tag</span></a><a href="/hashtag/VR?src=hashtag_click"><span>#VR</span></a> today</div>
+  <div data-testid="tweetPhoto"><img alt="Image" src="https://pbs.twimg.com/media/Mine111?format=jpg&amp;name=small" width="500" height="300"></div>
+  <div role="link" tabindex="0">
+    <div data-testid="User-Name"><div><span>Joe Quoted</span></div><div><span>@joeq</span></div><svg aria-label="Verified account"></svg><div aria-label="Feb 5, 2019">Feb 5, 2019</div></div>
+    <div data-testid="tweetText"><span>The original quoted words.</span></div>
+    <div data-testid="tweetPhoto"><img alt="Image" src="https://pbs.twimg.com/media/Quoted222?format=jpg&amp;name=small" width="500" height="300"></div>
+    <a href="/joeq/status/9001/photo/1"></a>
+  </div>
+</div></article>
+
+<!-- 2. A plain tweet. -->
+<article data-testid="tweet" id="plain"><div>
+  <div data-testid="User-Name"><div><span>Ada Example</span></div><div><span>@adaexample</span></div></div>
+  <a href="https://x.com/adaexample/status/1002"><time datetime="2026-11-20T08:00:00.000Z">Nov 20</time></a>
+  <div data-testid="tweetText"><span>Just moved to Austin.</span><img alt="🎉" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="16" height="16"><br><span>More soon</span></div>
+</div></article>
+
+<!-- 3. A repost and 4. a reply are not Ada's own words. -->
+<article data-testid="tweet" id="repost"><div>
+  <div data-testid="socialContext">Ada Example reposted</div>
+  <a href="https://x.com/other/status/1003"><time datetime="2026-11-19T08:00:00.000Z">Nov 19</time></a>
+  <div data-testid="tweetText"><span>Someone else said this.</span></div>
+</div></article>
+<article data-testid="tweet" id="reply"><div>
+  <div>Replying to @bo_tag</div>
+  <a href="https://x.com/adaexample/status/1004"><time datetime="2026-11-18T08:00:00.000Z">Nov 18</time></a>
+  <div data-testid="tweetText"><span>Sure thing.</span></div>
+</div></article>
+</main>

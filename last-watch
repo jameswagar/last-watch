@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""last-watch: one entry point for Last Watch. Stdlib only. Run `last-watch help` for the command list."""
+import importlib, sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'scripts'))
+# command -> (module, takes argv?)
+COMMANDS = {
+    'doctor': ('doctor', 'Check the few dependencies and say what is missing'),
+    'run': ('last_watch', 'Collect from configured sources and build the offline dashboard'),
+    'probe-beeper': ('last_watch', 'Check Beeper Desktop API or CLI access'),
+    'review': ('build_private_review', 'Build the private onboarding review page'),
+    'graph': ('graph_store', 'Store social connections, contacts, and cross-reference them'),
+    'bluesky': ('bluesky_graph', 'Read who you follow on Bluesky (public API, no login)'),
+    'digest': ('digest', 'Build the daily digest of important posts, with tone and a suggested opener'),
+    'pilot': ('pilot', 'Collect contact posts and build a private one-shot digest'),
+    'watchlist': ('watchlist', 'Sample matched profiles from saved Watch decisions'),
+    'refresh': ('refresh', 'Refresh connections, profiles and the dashboard over a trailing window of N days'),
+    'discover': ('discover', 'Suggest accounts for people you talk to; read-only'),
+    'judge': ('judge', 'Label posts with the Jev decision model (cached, rules fallback)'),
+}
+
+
+def main(argv):
+    if not argv or argv[0] in ('help', '-h', '--help'):
+        print('usage: last-watch <command> [options]\n')
+        for name, (_, text) in COMMANDS.items():
+            print(f'  {name:13} {text}')
+        return 0
+    name, rest = argv[0], argv[1:]
+    if name not in COMMANDS:
+        print(f'unknown command {name!r}; run `last-watch help`', file=sys.stderr)
+        return 2
+    module = importlib.import_module(COMMANDS[name][0])
+    if name in ('run', 'probe-beeper'):
+        return module.main([name, *rest]) or 0
+    if name == 'doctor':
+        return module.main(rest)
+    sys.argv = [f'last-watch {name}', *rest]
+    return module.main() or 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

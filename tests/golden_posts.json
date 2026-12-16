@@ -1,0 +1,54 @@
+[
+  {
+    "text": "After eleven years I'm leaving Boeing. Starting as VP of Engineering at a startup in Austin next month!",
+    "expect": "work"
+  },
+  {
+    "text": "We closed on the house today! Boxes everywhere, moving to Portland this weekend.",
+    "expect": "move"
+  },
+  {
+    "text": "She said yes!!! Engaged to the love of my life.",
+    "expect": "family"
+  },
+  {
+    "text": "Surgery went well and I'm home recovering. Thank you all for the messages. Six weeks of rest ahead.",
+    "expect": "health"
+  },
+  {
+    "text": "Our sweet Biscuit crossed the rainbow bridge this morning. Fourteen years of the best dog.",
+    "expect": "loss"
+  },
+  {
+    "text": "My first book is officially published today. Four years of work.",
+    "expect": "milestone"
+  },
+  {
+    "text": "Monday mood: coffee first, opinions later. #mondaymotivation",
+    "expect": "drop"
+  },
+  {
+    "text": "Huge sale this weekend only! 40% off everything at our store. Link in bio.",
+    "expect": "drop"
+  },
+  {
+    "text": "Can you believe this ruling? Absolutely unreal. Share if you agree.",
+    "expect": "drop"
+  },
+  {
+    "text": "Dinner at the new ramen place. Not bad, noodles a bit soft.",
+    "expect": "drop"
+  },
+  {
+    "text": "Incredibly proud of these two! Mark finished his first half Ironman today! It was so special to watch Laurel and Mark race. Congratulations to you both. It takes time, discipline and dedication to do this, BRAVO!!",
+    "expect": "pride"
+  },
+  {
+    "text": "So proud of my daughter. She just got into Stanford and we could not be happier.",
+    "expect": "pride"
+  },
+  {
+    "text": "Proud to be an American. Happy 4th of July everyone!",
+    "expect": "drop"
+  }
+]

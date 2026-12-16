@@ -1,0 +1,71 @@
+import json, sqlite3, sys, tempfile, threading, unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import judge  # noqa: E402
+
+
+def answers(**kw):
+    return {k: kw.get(k, 0.05) for k in judge.QUESTIONS}
+
+
+class Decide(unittest.TestCase):
+    def test_tiers(self):
+        self.assertEqual(judge.decide(answers(work=0.95)), ('work', 'surface'))
+        self.assertEqual(judge.decide(answers(move=0.6)), ('move', 'review'))
+        self.assertEqual(judge.decide(answers(travel=0.99, chatter=0.9)), ('other', 'drop'))
+        self.assertEqual(judge.decide(answers(work=0.95, chatter=0.9)), ('work', 'review'))
+        self.assertEqual(judge.decide({}), ('unjudged', 'unjudged'))
+
+    def test_ties_break_by_name_so_results_never_depend_on_dict_order(self):
+        a = answers(work=0.9, move=0.9)
+        b = dict(reversed(list(a.items())))
+        self.assertEqual(judge.decide(a), judge.decide(b))
+
+
+class Service(unittest.TestCase):
+    def serve(self, handler):
+        srv = HTTPServer(('127.0.0.1', 0), handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        return f'http://127.0.0.1:{srv.server_port}/'
+
+    def test_cache_prevents_a_second_call_and_failures_are_unjudged(self):
+        calls = []
+
+        class H(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                calls.append(body['state'])
+                calls.append(self.headers['Authorization'])
+                out = {'answers': {k: {'type': 'noul', 'noul': 0.9 if k == 'work' else 0.1} for k in body['questions']}}
+                self.send_response(200); self.end_headers(); self.wfile.write(json.dumps(out).encode())
+            log_message = lambda *a: None
+
+        url = self.serve(H)
+        db = sqlite3.connect(':memory:')
+        r1 = judge.judge(db, 'I got a new job', key='k', endpoint=url)
+        r2 = judge.judge(db, 'I got a new job', key='k', endpoint=url)
+        self.assertEqual((r1['label'], r1['tier'], r1['cached']), ('work', 'surface', False))
+        self.assertTrue(r2['cached']); self.assertEqual(len(calls), 2)  # one state + one auth header, i.e. a single request
+        self.assertEqual(calls[1], 'Bearer k')
+        self.assertEqual(judge.judge(db, 'other text', key='k', endpoint='http://127.0.0.1:9/')['tier'], 'unjudged')
+
+    def test_malformed_answers_are_rejected_not_guessed(self):
+        class H(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                self.send_response(200); self.end_headers(); self.wfile.write(b'{"answers": {"work": {"type": "noul", "noul": 7}}}')
+            log_message = lambda *a: None
+
+        r = judge.judge(sqlite3.connect(':memory:'), 'x', key='k', endpoint=self.serve(H))
+        self.assertEqual(r['tier'], 'unjudged')
+
+    def test_state_hides_identity_and_distinguishes_author_from_tagger(self):
+        self.assertIn('written by the account owner', judge.state_for('hi', 'author'))
+        self.assertIn('someone else who mentions', judge.state_for('hi', 'tagged'))
+
+
+if __name__ == '__main__':
+    unittest.main()

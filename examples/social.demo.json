@@ -1,0 +1,23 @@
+[
+  {
+    "id": "1",
+    "actor": "maya",
+    "at": "2026-12-06T12:00:00Z",
+    "text": "Happy Friday!",
+    "url": "https://example.org/posts/1"
+  },
+  {
+    "id": "2",
+    "actor": "riley",
+    "at": "2026-12-07T12:00:00Z",
+    "text": "I published my first book. It took four years and I can finally show it to people.",
+    "url": "https://example.org/posts/2"
+  },
+  {
+    "id": "3",
+    "actor": "maya",
+    "at": "2026-12-08T12:00:00Z",
+    "text": "I started a new job this week at the neighborhood library. The first day was a blur, but I’m glad I made the leap.",
+    "url": "https://example.org/posts/3"
+  }
+]

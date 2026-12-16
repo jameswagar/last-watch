@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Last Watch Setup</title>
+<style>
+:root{color-scheme:light dark;--bg:#f5f6fa;--card:#fff;--fg:#172033;--muted:#47546c;--line:#c7cedb;--accent:#154b99;--button:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#151922;--card:#202635;--fg:#eff3fa;--muted:#bcc8dd;--line:#485570;--accent:#9bc5ff;--button:#13243c}}
+body{background:var(--bg);color:var(--fg);font:16px/1.5 system-ui;margin:0}main{max-width:49rem;margin:auto;padding:clamp(1rem,5vw,3.5rem) 1rem 3rem}h1{font-size:clamp(2rem,7vw,3.25rem);line-height:1;margin:.4rem 0 1rem}p{color:var(--muted)}fieldset{border:1px solid var(--line);border-radius:14px;background:var(--card);padding:1.15rem;margin:1.5rem 0;min-width:0}legend{font-weight:700;padding:0 .4rem}.options{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5rem,1fr));gap:.65rem}.option,.site{display:flex;gap:.55rem;align-items:center;border:1px solid var(--line);padding:.6rem .75rem;border-radius:.55rem}.site{justify-content:space-between;flex-wrap:wrap;margin-bottom:.5rem;overflow-wrap:anywhere}.site-actions{display:inline-flex;align-items:center;gap:.6rem}.site-label{min-width:0}.row{display:flex;gap:.65rem;flex-wrap:wrap;margin-top:.45rem}input[type=text]{flex:1;min-width:12rem;max-width:100%;padding:.65rem}button,input[type=text]{font:inherit;border:1px solid var(--line);border-radius:.45rem;background:var(--card);color:var(--fg)}button{cursor:pointer;padding:.52rem .75rem}button.primary{background:var(--accent);color:var(--button);border-color:var(--accent);font-weight:700}a{color:var(--accent)}small{color:var(--muted)}.eyebrow{font-weight:700;letter-spacing:.08em;text-transform:uppercase;font-size:.75rem;color:var(--accent)}#messages{min-height:1.5rem}
+.person-info{flex:1;min-width:12rem}.person-meta{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.35rem}.chip{border:1px solid var(--line);border-radius:1rem;padding:.06rem .45rem;font-size:.75rem;color:var(--muted)}select{font:inherit;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:.4rem;padding:.45rem}.person-info small{display:block;margin-top:.3rem}.coverage{margin:.8rem 0;color:var(--muted)}.coverage ul{margin:.4rem 0}.review-tools label{display:grid;gap:.2rem;flex:1}#review-status{min-height:1.4rem}
+</style>
+</head>
+<body><main>
+<span class="eyebrow">Private setup · dedicated browser profile</span>
+<h1>Last Watch</h1>
+<p>Start with the people you want to keep up with, then choose where to look for their updates.</p>
+<form id="setup">
+<fieldset><legend>2 · Social networks</legend><div id="networks" class="options"></div>
+<p><small>Sign-in and collection are separate. This page shows reported sign-ins; a collector will verify access when it reads the site. Only sign in directly on the site.</small></p><div id="signins"></div></fieldset>
+<fieldset><legend>3 · Custom sites</legend><div id="sites"></div>
+<label for="address">Site or page to watch</label><div class="row"><input id="address" type="text" placeholder="example.org/updates" autocomplete="off"><button id="add" type="button">Add site</button></div>
+<p><small>Add a feed, community, or specific page. Custom site collection needs a separate adapter check.</small></p></fieldset>
+<fieldset id="review"><legend>1 · Who to watch</legend>
+<p>Only people with at least one known social account appear here. Messages and calendar activity help rank them; a known account does not guarantee that its posts are readable.</p>
+<details class="coverage" id="review-coverage" hidden><summary>What this review covered and missed</summary><ul id="coverage-details"></ul></details>
+<div id="review-controls" hidden>
+<div class="row review-tools"><label for="people-filter">Evidence<select id="people-filter"><option value="suggested">Suggested</option><option value="messages">Messages or email</option><option value="meetings">Calendar</option><option value="watch">Marked Watch</option><option value="all">All with social accounts</option></select></label>
+<label for="people-search">Find a person<input type="text" id="people-search" placeholder="Search by name" autocomplete="off"></label></div>
+<p id="review-tally" aria-live="polite"></p><div id="people-list"></div>
+<div class="row"><button type="button" id="more-people" hidden>Show more</button><button type="button" id="download-watchlist">Download watchlist choices</button></div>
+</div><p id="review-status" role="status">No relationship review loaded.</p>
+<details class="coverage"><summary>Import a different review (optional)</summary><label for="audit-file">Private relationship review</label> <input id="audit-file" type="file" accept=".json,application/json"></details>
+</fieldset>
+<fieldset id="stories-setting"><legend>4 · Stories (Facebook and Instagram)</legend>
+<label class="option"><input type="radio" name="stories-mode" value="tray" checked><span>Tray only (recommended): see who has an active story and when. Nothing is opened or marked seen.</span></label>
+<label class="option"><input type="radio" name="stories-mode" value="on_demand"><span>Open on demand: read a story's content only when you ask for it.</span></label>
+<label class="option"><input type="radio" name="stories-mode" value="default_open"><span>Open by default: scheduled runs open stories for the people this applies to.</span></label>
+<label class="option"><input type="checkbox" id="stories-ack" disabled><span>I understand that opening a story marks it seen and the poster can see that I viewed it.</span></label>
+<p><small id="stories-note" role="status">Tray only. Per-person overrides can be set in the config.</small></p>
+<p><strong>When a story is opened, tell the poster an AI read it</strong></p>
+<label class="option"><input type="radio" name="story-disclosure" value="off" checked><span>Don't say anything (default).</span></label>
+<label class="option"><input type="radio" name="story-disclosure" value="draft"><span>Prepare a note for me to send myself.</span></label>
+<label class="option"><input type="radio" name="story-disclosure" value="send"><span>Send it automatically as a reply to the story.</span></label>
+<label class="option"><input type="checkbox" id="disclosure-ack" disabled><span>I understand this sends a message from my account to the poster, can't be unsent, and runs without my review.</span></label>
+<label for="disclosure-text">Note text (one line, up to 140 characters)<input type="text" id="disclosure-text" maxlength="140" value="I had my AI read this story."></label>
+<p><small>Only used when a story was actually opened. Tray-only reads are invisible, so nothing is said.</small></p></fieldset>
+<button class="primary" type="submit">Download source choices</button>
+<p><small>The JSON contains only your choices, not cookies or credentials. A download is a setup handoff, not an active collector.</small></p>
+<p id="messages" role="status"></p>
+</form></main>
+<script type="application/json" id="initial-review">null</script>
+<script>
+'use strict';
+const options = {
+  bluesky: ['Bluesky','https://bsky.app/','Public collector available; login not required'],
+  instagram: ['Instagram','https://www.instagram.com/','Collector not configured'],
+  facebook: ['Facebook','https://www.facebook.com/','Collector not configured'],
+  linkedin: ['LinkedIn','https://www.linkedin.com/','Collector not configured'],
+  threads: ['Threads','https://www.threads.com/','Collector not configured'],
+  mastodon: ['Mastodon','https://joinmastodon.org/servers','Add your instance as a custom site'],
+  tiktok: ['TikTok','https://www.tiktok.com/','Collector not configured'],
+  x: ['X','https://x.com/','Collector not configured'],
+  youtube: ['YouTube','https://www.youtube.com/','Collector not configured']
+};
+const $ = sel => document.querySelector(sel);
+$('#setup').prepend($('#review'));
+const storageKey = 'last-watch-source-choices-v1';
+const chosenSites = new Set();
+function normalize(raw) {
+  const text = raw.trim();
+  if (!text || /[\s\u0000-\u001F]/.test(text)) throw Error('Enter an HTTPS site or page URL.');
+  const url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(text) ? text : 'https://' + text);
+  if (url.protocol !== 'https:' || !url.hostname.includes('.') || url.username || url.password || url.search || url.hash)
+    throw Error('Use an HTTPS URL with no login details, query string, or fragment.');
+  return url.href;
+}
+let saved;
+try { saved = JSON.parse(localStorage.getItem(storageKey)); } catch (_) {}
+for (const raw of saved?.custom_sites ?? ['https://hub.thereal.care/']) {
+  try { chosenSites.add(normalize(raw)); } catch (_) {}
+}
+const selected = new Set(saved?.networks ?? []);
+const STORY_MODES = ['tray','on_demand','default_open'];
+const storySettings = {mode: STORY_MODES.includes(saved?.stories?.mode) ? saved.stories.mode : 'tray',
+  acknowledged_seen_receipt: saved?.stories?.acknowledged_seen_receipt === true,
+  disclosure: {mode: ['off','draft','send'].includes(saved?.stories?.disclosure?.mode) ? saved.stories.disclosure.mode : 'off',
+    text: typeof saved?.stories?.disclosure?.text === 'string' ? saved.stories.disclosure.text : 'I had my AI read this story.',
+    acknowledged_auto_send: saved?.stories?.disclosure?.acknowledged_auto_send === true}};
+let reportedSignIns = new Set();
+const inform = message => { $('#messages').textContent = message; };
+function element(tag, text, className) {
+  const el = document.createElement(tag); if (text) el.textContent = text;
+  if (className) el.className = className; return el;
+}
+function link(url) {
+  const a = element('a','Open site ↗'); a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a;
+}
+function choices() {
+  return {schema_version: 1, networks: Object.keys(options).filter(id => selected.has(id)), custom_sites: [...chosenSites].sort(),
+    stories: {mode: storySettings.mode, acknowledged_seen_receipt: storySettings.mode !== 'tray' && storySettings.acknowledged_seen_receipt,
+      disclosure: {mode: storySettings.disclosure.mode, text: storySettings.disclosure.text.replace(/\s+/g,' ').trim().slice(0,140) || 'I had my AI read this story.',
+        acknowledged_auto_send: storySettings.disclosure.mode === 'send' && storySettings.disclosure.acknowledged_auto_send}}};
+}
+function refresh() {
+  $('#signins').replaceChildren(); $('#sites').replaceChildren();
+  for (const [id,[name,url,state]] of Object.entries(options)) {
+    if (!selected.has(id) && !reportedSignIns.has(id)) continue;
+    const row = element('div','','site');
+    const actions = element('span','','site-actions');
+    const status = reportedSignIns.has(id) ? 'Sign-in reported' : id==='bluesky' ? 'Public access' : 'Sign-in not checked';
+    actions.append(element('small',status),link(url));
+    row.append(element('span',name+' · '+state,'site-label'),actions); $('#signins').append(row);
+  }
+  for (const url of [...chosenSites].sort()) {
+    const row = element('div','','site'); const actions = element('span','','site-actions');
+    const rm = element('button','Remove'); rm.type = 'button'; rm.setAttribute('aria-label','Remove '+url);
+    rm.onclick = () => { chosenSites.delete(url); refresh(); };
+    actions.append(link(url),rm); row.append(element('span',url,'site-label'),actions); $('#sites').append(row);
+  }
+  saveChoices();
+}
+function saveChoices() {
+  try { localStorage.setItem(storageKey,JSON.stringify(choices())); } catch (_) {}
+}
+function syncStories() {
+  const open = storySettings.mode !== 'tray';
+  document.querySelectorAll('input[name="stories-mode"]').forEach(r => { r.checked = r.value === storySettings.mode; });
+  const ack = $('#stories-ack'); ack.disabled = !open; ack.checked = open && storySettings.acknowledged_seen_receipt;
+  $('#stories-note').textContent = !open ? 'Tray only. Per-person overrides can be set in the config.'
+    : ack.checked ? 'Stories will be opened as chosen; posters will see that you viewed them.'
+    : 'Confirm the checkbox to enable opening. Until then Last Watch stays tray only.';
+}
+document.querySelectorAll('input[name="stories-mode"]').forEach(r => { r.onchange = () => { storySettings.mode = r.value; syncStories(); saveChoices(); }; });
+function syncDisclosure() {
+  const d = storySettings.disclosure;
+  document.querySelectorAll('input[name="story-disclosure"]').forEach(r => { r.checked = r.value === d.mode; });
+  const ack = $('#disclosure-ack'); ack.disabled = d.mode !== 'send'; ack.checked = d.mode === 'send' && d.acknowledged_auto_send;
+  $('#disclosure-text').value = d.text;
+}
+document.querySelectorAll('input[name="story-disclosure"]').forEach(r => { r.onchange = () => { storySettings.disclosure.mode = r.value; syncDisclosure(); saveChoices(); }; });
+$('#disclosure-ack').onchange = ev => { storySettings.disclosure.acknowledged_auto_send = ev.target.checked; syncDisclosure(); saveChoices(); };
+$('#disclosure-text').oninput = ev => { storySettings.disclosure.text = ev.target.value; saveChoices(); };
+syncDisclosure();
+$('#stories-ack').onchange = ev => { storySettings.acknowledged_seen_receipt = ev.target.checked; syncStories(); saveChoices(); };
+syncStories();
+for (const [id,[name]] of Object.entries(options)) {
+  const label = element('label','','option'); const input = element('input');
+  input.type='checkbox'; input.name='network'; input.value=id; input.checked=selected.has(id);
+  input.onchange=() => { if (input.checked) selected.add(id); else selected.delete(id); refresh(); };
+  label.append(input,element('span',name)); $('#networks').append(label);
+}
+function addSite() {
+  try {
+    const url = normalize($('#address').value);
+    if (chosenSites.has(url)) return inform('That site is already in the list.');
+    chosenSites.add(url); $('#address').value=''; refresh(); inform('Custom site added.');
+  } catch (err) { inform(err.message || 'Enter a valid HTTPS site.'); }
+}
+$('#add').onclick=addSite;
+$('#address').onkeydown=ev => { if (ev.key==='Enter') { ev.preventDefault(); addSite(); } };
+function downloadJSON(data, name) {
+  const blob = new Blob([JSON.stringify(data,null,2)+'\n'],{type:'application/json'});
+  const url = URL.createObjectURL(blob); const a = element('a'); a.href=url; a.download=name;
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url),1000);
+}
+let review = [];
+let limit = 24;
+const decisionKey = 'last-watch-review-decisions-v1';
+const splitKey = 'last-watch-review-split-v1';
+const decisions = new Map();
+let splitNames = new Set();
+try { splitNames = new Set(JSON.parse(localStorage.getItem(splitKey) ?? '[]')); } catch (_) {}
+try {
+  for (const [id,value] of JSON.parse(localStorage.getItem(decisionKey) ?? '[]')) {
+    if (['watch','later','skip'].includes(value)) decisions.set(id,value);
+  }
+} catch (_) {}
+function reviewName(person) {
+  const name=searchName(person.name);
+  return /^[\p{L}][\p{L}\p{M}’'-]+(?: [\p{L}][\p{L}\p{M}’'-]+)+$/u.test(name) ? name : null;
+}
+function searchName(name) { return name.normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase(); }
+function socialLabels(records) {
+  return [...new Set(records.flatMap(p=>Array.isArray(p.social)?p.social.filter(label=>typeof label==='string' && label.trim()):[]))];
+}
+function groupedReview() {
+  const byName=new Map();
+  const eligible=review.filter(p=>socialLabels([p]).length);
+  for (const p of eligible) {
+    const key=reviewName(p);
+    if(key) { if(!byName.has(key))byName.set(key,[]); byName.get(key).push(p); }
+  }
+  const seen=new Set();
+  const latest=(items, field)=>items.map(p=>p[field]).filter(x=>typeof x==='string').sort().at(-1);
+  const maxNumber=(items, field)=>Math.max(0,...items.map(p=>Number.isFinite(p[field])?p[field]:0));
+  return eligible.flatMap(p=>{
+    const key=reviewName(p), same=byName.get(key);
+    if(!same || same.length===1 || splitNames.has(key)) return [{...p,records:[p],splitName:same?.length>1?key:null}];
+    if(seen.has(key))return [];
+    seen.add(key);
+    return [{...p,records:same,splitName:key,suggested:same.some(x=>x.suggested===true),
+      direct_months:maxNumber(same,'direct_months'),meetings:maxNumber(same,'meetings'),small_series:maxNumber(same,'small_series'),
+      last_contact:latest(same,'last_contact'),last_meeting:latest(same,'last_meeting'),
+      social:socialLabels(same)}];
+  });
+}
+function decisionFor(p) {
+  const values=new Set(p.records.map(r=>decisions.get(r.id)).filter(Boolean));
+  return values.size>1?'conflict':(values.values().next().value ?? '');
+}
+function watchlist() { return groupedReview().filter(p=>decisionFor(p)==='watch'); }
+function loadReview(doc) {
+  if (doc?.schema_version !== 1 || !Array.isArray(doc.people) || doc.people.length > 10000) throw Error('Choose a Last Watch relationship review JSON file.');
+  const seen = new Set();
+  const records = doc.people.map(p => {
+    if (!p || typeof p.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(p.id) || seen.has(p.id) || typeof p.name !== 'string' || !p.name.trim()) throw Error('The review has a missing or duplicate person record.');
+    seen.add(p.id);
+    return p;
+  });
+  review = records; limit = 24;
+  reportedSignIns = new Set(Array.isArray(doc.reported_sign_ins) ? doc.reported_sign_ins.filter(id=>Object.hasOwn(options,id)) : []);
+  const notes = Array.isArray(doc.summary) ? doc.summary.filter(x => typeof x === 'string') : [];
+  const unlinked=records.filter(p=>!socialLabels([p]).length).length;
+  if (unlinked) notes.push(`${unlinked} records without a known social account are hidden. Saved choices are kept if those accounts are identified later.`);
+  $('#coverage-details').replaceChildren(...notes.map(note => element('li',note)));
+  $('#review-coverage').hidden = !notes.length;
+  $('#review-controls').hidden = false;
+  $('#review-status').textContent = 'Review loaded locally. No one is watched until you choose them and collection is configured.';
+  renderPeople();
+  refresh();
+}
+function renderPeople() {
+  const mode = $('#people-filter').value;
+  const query = searchName($('#people-search').value);
+  const rows = groupedReview().filter(p => searchName(p.name).includes(query) && ({
+    suggested: p.suggested === true, messages: p.direct_months > 0, meetings: p.meetings > 0,
+    watch: decisionFor(p)==='watch', all: true
+  })[mode]);
+  const selectedCount = watchlist().length;
+  $('#review-tally').textContent = `${selectedCount} to watch · ${rows.length} matching ${rows.length===1?'candidate':'candidates'}`;
+  $('#more-people').hidden = rows.length <= limit;
+  $('#download-watchlist').disabled = selectedCount === 0;
+  const list = $('#people-list'); list.replaceChildren();
+  if (!rows.length) list.append(element('p','No candidates match this filter.'));
+  for (const p of rows.slice(0,limit)) {
+    const row=element('div','','site'); const info=element('div','','person-info'); const chips=element('div','','person-meta');
+    info.append(element('strong',p.name));
+    if (p.direct_months > 0) chips.append(element('span',`${p.direct_months} months of two-way contact`,'chip'));
+    if (p.meetings > 0) chips.append(element('span',`${p.meetings} scheduled ${p.meetings===1?'meeting':'meetings'}`,'chip'));
+    for (const social of socialLabels([p])) chips.append(element('span',social,'chip'));
+    info.append(chips);
+    if (typeof p.last_contact==='string') info.append(element('small',`Last direct contact: ${p.last_contact}`));
+    if (typeof p.last_meeting==='string') info.append(element('small',`Last scheduled meeting: ${p.last_meeting}${p.small_series>0?` · ${p.small_series} distinct small meeting series/events`:''}`));
+    const related=new Map();
+    for (const record of p.records) for (const entry of Array.isArray(record.related)?record.related:[]) {
+      if (typeof entry?.platform!=='string' || typeof entry.account!=='string' || !Array.isArray(entry.signals)) continue;
+      const label=`${entry.platform}: ${entry.account}`;
+      if (!related.has(label)) related.set(label,new Set());
+      for (const signal of entry.signals) if (['tagged','replied','commented','quoted'].includes(signal)) related.get(label).add(signal);
+    }
+    const links=[...related].filter(([,signals])=>signals.size);
+    if (links.length) info.append(element('small',`Related accounts you follow: ${links.map(([label,signals])=>`${label} (${[...signals].join(', ')})`).join('; ')}`));
+    const grouped=p.records.length>1;
+    if(grouped) info.append(element('small',`${p.records.length} same-name records grouped for one choice. Counts are not added; outreach identities are not verified by this grouping.`));
+    const current=decisionFor(p);
+    if(current==='conflict') info.append(element('small','Earlier choices differ. Pick one choice for the group, or review the records separately.'));
+    const choice=element('select'); choice.dataset.person=p.id; choice.setAttribute('aria-label','Watchlist choice for '+p.name);
+    for (const [id,name] of [['','Unreviewed'],['watch','Watch'],['later','Maybe later'],['skip','Skip']]) { const item=element('option',name);item.value=id;choice.append(item); }
+    if(current==='conflict') { const item=element('option','Earlier choices differ'); item.value='conflict'; item.disabled=true; choice.prepend(item); }
+    choice.value=current;
+    choice.onchange=() => {
+      for(const member of p.records) {
+        if (choice.value) decisions.set(member.id,choice.value); else decisions.delete(member.id);
+      }
+      try { localStorage.setItem(decisionKey,JSON.stringify([...decisions])); } catch (_) {}
+      if ($('#people-filter').value==='watch' || current==='conflict') renderPeople();
+      else {
+        const n=watchlist().length;
+        $('#review-tally').textContent = `${n} to watch · ${rows.length} matching ${rows.length===1?'candidate':'candidates'}`;
+        $('#download-watchlist').disabled=n===0;
+      }
+    };
+    const actions=element('span','','site-actions'); actions.append(choice);
+    if(p.splitName) {
+      const toggle=element('button',grouped?'Review separately':'Group same name'); toggle.type='button';
+      if (grouped) {
+        const parts=p.records.map(member=>socialLabels([member]).join(', '));
+        const preview=element('small',`Splits into: ${parts.join('; ')}.`);
+        preview.id='split-preview-'+p.id;
+        toggle.setAttribute('aria-describedby',preview.id);
+        info.append(preview);
+      }
+      toggle.onclick=()=>{
+        if(grouped) {
+          splitNames.add(p.splitName);
+          $('#people-filter').value='all';
+          $('#people-search').value=p.name;
+          limit=Math.max(24,p.records.length);
+        } else splitNames.delete(p.splitName);
+        try { localStorage.setItem(splitKey,JSON.stringify([...splitNames])); } catch (_) {}
+        renderPeople();
+      };
+      actions.append(toggle);
+    }
+    row.append(info,actions); list.append(row);
+  }
+}
+$('#audit-file').onchange=async e => {
+  const file=e.target.files[0]; if (!file) return;
+  try { if (file.size>5000000) throw Error('Review file is too large.'); loadReview(JSON.parse(await file.text())); }
+  catch (err) { $('#review-status').textContent=err.message || 'Could not load review.'; }
+};
+$('#people-filter').onchange=()=>{limit=24;renderPeople();};
+$('#people-search').oninput=()=>{limit=24;renderPeople();};
+$('#people-search').onkeydown=e=>{if(e.key==='Enter')e.preventDefault();};
+$('#more-people').onclick=()=>{limit+=24;renderPeople();};
+$('#download-watchlist').onclick=()=>downloadJSON({schema_version:1,watch:watchlist().map(({id,name,records})=>records.length>1?{id,name,review_record_ids:records.map(r=>r.id)}:{id,name})},'last-watch-people.json');
+try { const initial=JSON.parse($('#initial-review').textContent); if(initial)loadReview(initial); } catch (err) { $('#review-status').textContent=err.message; }
+$('#setup').onsubmit=ev => {
+  ev.preventDefault(); const data = choices();
+  if (!data.networks.length && !data.custom_sites.length) return inform('Select a network or add a custom site first.');
+  downloadJSON(data,'last-watch-sources.json'); inform('Source choices downloaded. No monitoring has started.');
+};
+refresh();
+</script></body></html>

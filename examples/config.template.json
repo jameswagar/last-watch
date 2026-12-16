@@ -1,0 +1,29 @@
+{
+  "backfill_days": 365,
+  "relationship_days": 90,
+  "social_days": 30,
+  "interactions": [
+    {
+      "id": "beeper",
+      "kind": "beeper_cli",
+      "binary": "beeper"
+    },
+    {
+      "id": "mail",
+      "kind": "mbox",
+      "file": "mail.mbox",
+      "self_addresses": [
+        "me@example.org"
+      ]
+    }
+  ],
+  "social": [
+    {
+      "id": "bsky",
+      "network": "bluesky",
+      "kind": "bluesky",
+      "pages": 12
+    }
+  ],
+  "people": []
+}

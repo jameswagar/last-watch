@@ -1,0 +1,309 @@
+"""Owner-only Last Watch identity review, backed by the daily graph's overrides."""
+import argparse
+from contextlib import closing
+import json
+from html import escape as e
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+from urllib.parse import parse_qs, quote, urlsplit
+
+import connected
+import corrections
+import discovery
+import graph_store as g
+from watchlist import account_key
+from network_names import network_name
+from refresh import take_lock, drop_lock
+
+PATH = '/matching'
+VIEWS = ('suggested','unconnected','pending','confirm','reject','names')
+
+
+EVIDENCE = {
+    'name_fuzzy': 'One spelling edit; all other name tokens match. Not identity proof.',
+    'name_1to1': 'Same full name as one of your contacts, and this account has posts on your dashboard. Not identity proof.',
+    'name_alias': 'Known nickname of one of your contacts, other name parts identical, and this account has posts on your dashboard. Not identity proof.',
+}
+
+
+def active_accounts(history):
+    """(platform, actor) of every post kept on the dashboard; empty before the first pilot run."""
+    if not history.is_file():
+        return set()
+    with closing(sqlite3.connect(history.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        return set(db.execute('SELECT DISTINCT platform, actor FROM history'))
+
+
+def is_active(link, active):
+    platform, account = link
+    return (platform, account_key(platform, account)) in active
+
+
+def rows(db, active=frozenset()):
+    """Pairs to review: one-edit spellings always, and name-only matches whose account has posts on the dashboard."""
+    named = json.dumps([[p, a] for p, a in db.execute("SELECT DISTINCT platform, account FROM link WHERE tier IN ('name_1to1','name_alias')")
+                        if is_active((p, a), active)])
+    return db.execute('''WITH pairs AS (
+        SELECT l.platform,l.account,c.norm,'pending' decision,NULL display_name,l.tier
+        FROM link l JOIN contact c ON c.id=l.contact_id WHERE l.tier='name_fuzzy'
+        UNION SELECT l.platform,l.account,c.norm,'pending',NULL,l.tier
+        FROM link l JOIN contact c ON c.id=l.contact_id
+        JOIN json_each(?) j ON json_extract(j.value,'$[0]')=l.platform AND json_extract(j.value,'$[1]')=l.account
+        WHERE l.tier IN ('name_1to1','name_alias')
+        UNION SELECT platform,account,contact_norm,decision,display_name,'override' FROM identity_override
+      ) SELECT p.platform,p.account,p.norm,p.decision,p.display_name,
+        COALESCE(MIN(c.name),p.norm),COALESCE(MIN(s.name),p.account),
+        GROUP_CONCAT(DISTINCT s.relation), MAX(s.collected_at), GROUP_CONCAT(DISTINCT c.source), p.tier
+        FROM pairs p LEFT JOIN contact c ON c.norm=p.norm
+        LEFT JOIN connection s ON s.platform=p.platform AND s.account=p.account
+        GROUP BY p.platform,p.account,p.norm,p.decision,p.display_name,p.tier
+        ORDER BY 1,6,2''', (named,)).fetchall()
+
+
+def save(db, key, decision, display, active=frozenset()):
+    display = display.strip()
+    if decision not in ('confirm','reject','undo') or len(display) > 120 or any(ord(c)<32 for c in display):
+        raise ValueError('Invalid decision or display name.')
+    current = next((r for r in rows(db, active) if tuple(r[:3]) == key), None)
+    if not current or (decision != 'undo' and not current[7]):
+        raise ValueError('This pair is no longer available. Reload and try again.')
+    if decision == 'confirm' and db.execute('''SELECT 1 FROM identity_override WHERE platform=? AND account=?
+            AND contact_norm<>? AND decision='confirm' ''', key).fetchone():
+        raise ValueError('This account is already confirmed for a different contact. Undo that decision first.')
+    with db:
+        if decision == 'undo':
+            db.execute('DELETE FROM identity_override WHERE platform=? AND account=? AND contact_norm=?', key)
+            discovery.forget_discovered(db, key[2], key[0], key[1])
+        else:
+            db.execute('INSERT OR REPLACE INTO identity_override VALUES (?,?,?,?,?)',
+                       (*key, decision, display or None if decision == 'confirm' else None))
+        g.crossref(db)
+
+
+def names_section(db, token, fixes):
+    tok = f'<input type="hidden" name="token" value="{e(token)}">'
+    listed = ''.join(f'<option value="{e(n)}">' for n in corrections.names(db))
+    form = (f'<form method="post" action="{PATH}">{tok}<input type="hidden" name="view" value="names">'
+            '<input type="hidden" name="action" value="correct">'
+            '<p><label>Name as Last Watch shows it <input name="wrong" list="known-names" maxlength="120" required></label></p>'
+            '<p><label>Correct name <input name="right" maxlength="120" required></label></p>'
+            f'<datalist id="known-names">{listed}</datalist>'
+            '<p><button>Save correction</button></p></form>')
+    rows = ''.join(f'<article><dl><div><dt>Was</dt><dd>{e(shown)}</dd></div><div><dt>Now</dt><dd>{e(new)}</dd></div></dl>'
+                   f'<p class="muted">{"Still in the graph under the old spelling." if live else "No source uses the old spelling now; kept in case a source restores it."}</p>'
+                   f'<form method="post" action="{PATH}">{tok}<input type="hidden" name="view" value="names">'
+                   f'<input type="hidden" name="action" value="remove"><input type="hidden" name="from" value="{e(old)}">'
+                   '<button>Remove correction</button></form></article>' for old, new, live, shown in fixes)
+    return ('<p>Fixed a spelling in Contacts? Save it here and every rebuild keeps it, even while Beeper still has the old spelling. '
+            'Saving renames the contact now, keeps its confirmed matches, and updates the saved review. It never merges two people.</p>'
+            + form + (rows or '<p>No corrections yet.</p>'))
+
+
+def unconnected_people(db, data, self_names):
+    """Ranked people with no connection on any network, newest first contact first; None before the first relationship audit."""
+    review = data / 'Review/relationship-review.json'
+    if not review.is_file():
+        return None
+    decisions = data / 'Pilot/watch-decisions.json'
+    return connected.not_connected(db, json.loads(review.read_text()), json.loads(decisions.read_text()) if decisions.is_file() else {}, self_names)
+
+
+def suggestion_card(s, token, view):
+    url = discovery.profile_url(s['platform'], s['account'])
+    handle = f'@{s["handle"]}' if not s['handle'].startswith('@') else s['handle']
+    link = f'<a href="{e(url)}" target="_blank" rel="noopener noreferrer">{e(handle)} ↗</a>' if url else e(handle)
+    hidden = ''.join(f'<input type="hidden" name="{k}" value="{e(v)}">' for k, v in
+                     (('token',token),('action','suggest'),('platform',s['platform']),('account',s['account']),
+                      ('contact',s['contact_norm']),('view',view)))
+    bio = f'<p class="muted">{e(s["bio"])}</p>' if s['bio'] else ''
+    return (f'<article><small>{e(network_name(s["platform"]))} · {link}</small>'
+            f'<dl><div><dt>Profile name</dt><dd>{e(s["display_name"] or s["handle"])}</dd></div></dl>{bio}'
+            f'<p class="muted">{e(s["evidence"])}</p>'
+            f'<form method="post" action="{PATH}">{hidden}<div><button name="decision" value="confirm">Confirm and watch</button> '
+            '<button name="decision" value="reject">Not them</button></div></form></article>')
+
+
+def suggestions_section(db, token, view='suggested'):
+    names = {n: c for n, c in db.execute("SELECT norm, MIN(name) FROM contact GROUP BY norm")}
+    by_person = {}
+    for s in discovery.pending(db):
+        by_person.setdefault(s['contact_norm'], []).append(s)
+    cards = ''.join(f'<section><h3>{e(names.get(n, n))}</h3>' + ''.join(suggestion_card(s, token, view) for s in found) + '</section>'
+                    for n, found in by_person.items())
+    return cards or '<p>No suggested accounts.</p>'
+
+
+def not_connected_section(db, token, people):
+    if people is None:
+        return '<p>No people list yet. It appears after the first weekly relationship audit.</p>'
+    by_person = {}
+    for s in discovery.pending(db):
+        by_person.setdefault(s['contact_norm'], []).append(s)
+    out = []
+    for p in people:
+        found = by_person.get(p['norm'])
+        body = ''.join(suggestion_card(s, token, 'unconnected') for s in found) if found else '<p class="muted">Nothing found yet.</p>'
+        out.append(f'<section><h3>{e(p["name"])}</h3><p class="muted">First contact {e(p["first_contact"])}</p>{body}</section>')
+    return ''.join(out) or '<p>Everyone you talk to is connected somewhere.</p>'
+
+
+def page(db, token='', section='pending', saved=False, active=frozenset(), people=None):
+    records = rows(db, active)
+    fixes = corrections.listing(db)
+    tabs = [('pending','Needs review'),('confirm','Confirmed'),('reject','Not a match')]
+    tab = lambda k, label: f'<a href="{PATH}?view={k}"'+(' aria-current="page"' if k==section else '')+f'>{label}</a>'
+    nav = (tab('suggested', f'Suggested accounts ({len(discovery.pending(db))})') + ' '
+           + tab('unconnected', f'Not yet connected ({len(people) if people is not None else 0})') + ' '
+           + ' '.join(tab(k, f'{label} ({sum(r[3]==k for r in records)})') for k,label in tabs))
+    nav += f' <a href="{PATH}?view=names"'+(' aria-current="page"' if section=='names' else '')+f'>Name corrections ({len(fixes)})</a>'
+    cards = []
+    for site, account, norm, decision, display, contact, social, relation, observed, sources, tier in records:
+        if decision != section:
+            continue
+        url = discovery.profile_url(site, account)
+        link = f'<a href="{e(url)}" target="_blank" rel="noopener noreferrer">{e(social)} ↗</a>' if url else e(social)
+        hidden = ''.join(f'<input type="hidden" name="{k}" value="{e(v)}">' for k,v in
+                         zip(('token','platform','account','contact','view'),(token,site,account,norm,section)))
+        actions = ('<button name="decision" value="confirm">Confirm match</button> <button name="decision" value="reject">Not the same person</button>'
+                   if section=='pending' else '<button name="decision" value="undo">Undo decision</button>')
+        name = (f'<label>Display name (optional) <input name="display" maxlength="120" value="{e(display or "")}" placeholder="{e(contact)}"></label>'
+                if section=='pending' else f'<p>Display name: {e(display or contact)}</p>')
+        evidence = EVIDENCE.get(tier, '') if section=='pending' else 'Saved decision.'
+        cards.append(f'<article><small>{e(network_name(site))} · {e(relation or "not in latest snapshot")}</small><dl>'
+                     f'<div><dt>Your contact</dt><dd>{e(contact)}</dd></div><div><dt>Social profile</dt><dd>{link}</dd></div></dl>'
+                     f'<p class="muted">{e(evidence)}<br>Contact source: {e(sources or "not in current graph")} · Social snapshot: {e((observed or "unknown")[:10])}</p>'
+                     f'<form method="post" action="{PATH}">{hidden}{name}<div>{actions}</div></form></article>')
+    notice = '<p role="status">Saved.</p>' if saved else ''
+    content = ''.join(cards) or '<p>No pairs in this view.</p>'
+    if section == 'names':
+        content = names_section(db, token, fixes)
+    elif section == 'suggested':
+        content = suggestions_section(db, token)
+    elif section == 'unconnected':
+        content = not_connected_section(db, token, people)
+    return f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Matching · Last Watch</title><style>
+:root{{color-scheme:light dark}}body{{font:16px system-ui;max-width:54rem;margin:2rem auto;padding:0 1rem;line-height:1.55}}a{{color:LinkText}}nav{{display:flex;flex-wrap:wrap;gap:.8rem}}[aria-current]{{font-weight:bold}}article{{border:1px solid GrayText;border-radius:.55rem;margin:1rem 0;padding:1rem}}dl{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.8rem}}dt,small,.muted{{color:GrayText}}dd{{margin:0;font-size:1.15rem;font-weight:600}}form div{{margin-top:.55rem}}input,button{{font:inherit;padding:.35rem .65rem;margin:.15rem}}input{{max-width:90%}}
+</style><main><p><a href="/">← Last Watch feed</a></p><h1>Matching</h1><p>Review suggested accounts, spelling matches and names here. Confirming a suggested account also adds the person to Watch.</p>
+<nav aria-label="Matching status">{nav}</nav>{notice}{content}</main></html>'''
+
+
+def handler(graph, lock, owner, origin, self_names=frozenset()):
+    token = secrets.token_urlsafe(32)
+    history = graph.parent / 'Pilot/history.sqlite3'
+    decisions_path = graph.parent / 'Pilot/watch-decisions.json'
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def respond(self, status, body='', location=None):
+            data = body.encode()
+            self.send_response(status)
+            self.send_header('Content-Type','text/html; charset=utf-8')
+            self.send_header('Cache-Control','private, no-store')
+            self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+            self.send_header('X-Content-Type-Options','nosniff')
+            self.send_header('Referrer-Policy','same-origin')
+            self.send_header('Content-Length',str(len(data)))
+            if location:
+                self.send_header('Location', location)
+            self.end_headers()
+            if self.command != 'HEAD':
+                self.wfile.write(data)
+
+        def allowed(self):
+            if self.headers.get_all('Tailscale-User-Login') != [owner]:
+                self.respond(403, 'Sign in to Tailscale as the Last Watch owner.')
+                return False
+            if urlsplit(self.path).path not in (PATH, PATH+'/', '/'):
+                self.respond(404, 'Not found.')
+                return False
+            return True
+
+        def do_GET(self):
+            if not self.allowed():
+                return
+            q = parse_qs(urlsplit(self.path).query)
+            section = q.get('view',['suggested'])[0]
+            if section not in VIEWS:
+                section = 'suggested'
+            with closing(sqlite3.connect(graph.resolve().as_uri()+'?mode=ro', uri=True)) as db:
+                people = unconnected_people(db, graph.parent, self_names)
+                self.respond(200,page(db,token,section,q.get('saved')==['1'],active_accounts(history),people))
+
+        do_HEAD = do_GET
+
+        def do_POST(self):
+            if not self.allowed():
+                return
+            if self.headers.get_all('Origin') != [origin] or self.headers.get_content_type() != 'application/x-www-form-urlencoded':
+                return self.respond(403,'Invalid form origin.')
+            try:
+                size = int(self.headers.get('Content-Length',''))
+                if not 0 < size <= 4096:
+                    raise ValueError()
+                data = parse_qs(self.rfile.read(size).decode(), max_num_fields=10)
+                if any(len(x)!=1 for x in data.values()) or not secrets.compare_digest(data.get('token',[''])[0],token):
+                    return self.respond(403,'Reload the page before saving.')
+                action = data.get('action',[''])[0]
+                if action in ('correct','remove'):
+                    key = None
+                    decision = ''
+                else:
+                    key = tuple(data[k][0] for k in ('platform','account','contact'))
+                    decision = data['decision'][0]
+                    if action == 'suggest' and decision not in ('confirm','reject'):
+                        raise ValueError()
+            except (ValueError,KeyError):
+                return self.respond(400,'Invalid form.')
+            if not take_lock(lock):
+                return self.respond(409,'A refresh is in progress. Wait for it to finish, then return and retry.')
+            try:
+                with closing(g.connect(graph)) as db:
+                    if action == 'correct':
+                        corrections.apply(db,data['wrong'][0],data['right'][0],corrections.review_path(graph))
+                    elif action == 'remove':
+                        corrections.remove(db,data['from'][0])
+                    elif action == 'suggest':
+                        if decision == 'confirm':
+                            discovery.confirm(db,decisions_path,key[2],key[0],key[1])
+                        else:
+                            discovery.reject(db,key[2],key[0],key[1])
+                    else:
+                        save(db,key,decision,data.get('display',[''])[0],active_accounts(history))
+            except KeyError:
+                return self.respond(400,'Invalid form.')
+            except ValueError as exc:
+                return self.respond(409,e(str(exc)))
+            except sqlite3.Error:
+                return self.respond(503,'Could not save the decision. Retry from Matching.')
+            finally:
+                drop_lock(lock)
+            section = data.get('view',['pending'])[0]
+            self.respond(303,location=f'{PATH}?saved=1&view='+quote(section if section in ('suggested','unconnected','confirm','reject') else 'pending'))
+
+    return Handler
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--data', type=Path, required=True)
+    p.add_argument('--owner', required=True)
+    p.add_argument('--origin', required=True)
+    p.add_argument('--port', type=int, default=9169)
+    p.add_argument('--self-name', action='append', default=[], help='your own name; never listed as not connected (repeatable)')
+    a = p.parse_args()
+    graph = a.data/'graph.db'
+    with closing(g.connect(graph)):
+        pass
+    with ThreadingHTTPServer(('127.0.0.1',a.port),handler(graph,a.data/'Pilot/refresh.lock',a.owner,a.origin,frozenset(a.self_name))) as server:
+        print(f'Matching on {server.server_address}',flush=True)
+        server.serve_forever()
+
+
+if __name__ == '__main__':
+    main()

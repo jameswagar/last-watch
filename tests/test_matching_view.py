@@ -1,0 +1,277 @@
+import sqlite3
+import unittest
+from contextlib import closing
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+import re
+import tempfile
+from threading import Thread
+from urllib.parse import urlencode
+import json
+import test_zeitgeist
+import discovery
+import graph_store as g
+import matching_view as view
+
+
+class Matching(unittest.TestCase):
+    def test_review_confirm_reject_and_undo_persist_through_rebuild(self):
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.executescript(g.SCHEMA)
+            g.ingest_contacts(db, [('1', 'Roderick Fennimore')], 'fixture')
+            g.ingest_connections(db, 'linkedin', 'connection', [('Roderick Fenimore', 'roderick')])
+            g.crossref(db)
+            key = ('linkedin', 'roderick', 'roderick fennimore')
+            self.assertIn('Roderick Fenimore', view.page(db))
+            view.save(db, key, 'confirm', 'Roderick Fenimore')
+            g.crossref(db)
+            self.assertEqual(db.execute('select tier from link').fetchone(), ('id',))
+            self.assertEqual(g.display_names(db), {'roderick fennimore':'Roderick Fenimore'})
+            view.save(db, key, 'reject', '')
+            self.assertFalse(db.execute('select tier from link').fetchall())
+            view.save(db, key, 'undo', '')
+            self.assertEqual(db.execute('select tier from link').fetchone(), ('name_fuzzy',))
+            with self.assertRaises(ValueError):
+                view.save(db, ('linkedin', 'bogus', key[2]), 'confirm', '')
+
+    def test_name_matches_with_posts_join_the_review_queue(self):
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.executescript(g.SCHEMA)
+            g.ingest_contacts(db, [('1', 'Robin Vale'), ('2', 'Quiet Person')], 'fixture')
+            g.ingest_connections(db, 'linkedin', 'connection', [('Robin Vale', 'robin'), ('Quiet Person', 'quiet')])
+            g.crossref(db)
+            self.assertNotIn('Robin Vale', view.page(db))
+            active = {('linkedin', 'robin')}
+            html = view.page(db, active=active)
+            self.assertIn('Robin Vale', html)
+            self.assertNotIn('Quiet Person', html)
+            self.assertIn('Same full name', html)
+            view.save(db, ('linkedin', 'robin', 'robin vale'), 'confirm', '', active=active)
+            g.crossref(db)
+            self.assertEqual(db.execute("select tier from link where account='robin'").fetchone(), ('id',))
+            self.assertNotIn('Same full name', view.page(db, active=active))
+
+    def test_active_accounts_read_history_with_facebook_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'history.sqlite3'
+            with closing(sqlite3.connect(path)) as h, h:
+                h.execute('CREATE TABLE history (platform TEXT, url TEXT, actor TEXT, at TEXT, text TEXT)')
+                h.execute("INSERT INTO history VALUES ('facebook','u','/ada.ex','t','x')")
+            self.assertEqual(view.active_accounts(path), {('facebook', '/ada.ex')})
+            self.assertEqual(view.active_accounts(Path(tmp) / 'missing.sqlite3'), set())
+            self.assertTrue(view.is_active(('facebook', 'https://www.facebook.com/ada.ex'), {('facebook', '/ada.ex')}))
+
+    def test_links_use_exact_profile(self):
+        self.assertEqual(discovery.profile_url('thereal', '197'), 'https://hub.thereal.care/people/197')
+        self.assertIsNone(discovery.profile_url('facebook', 'https://bad.example/'))
+
+    def test_http_owner_origin_lock_and_durable_form_save(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            graph, lock = Path(tmp)/'graph.db', Path(tmp)/'refresh.lock'
+            with closing(g.connect(graph)) as db:
+                g.ingest_contacts(db,[('1','Someone Example')],'fixture')
+                g.ingest_connections(db,'x','following',[('Someone Exampl','someone')])
+                g.crossref(db)
+            origin = 'https://private.example'
+            with ThreadingHTTPServer(('127.0.0.1',0),view.handler(graph,lock,'owner',origin)) as server:
+                t = Thread(target=server.serve_forever,daemon=True)
+                t.start()
+                try:
+                    def call(method,path,headers=None,body=None):
+                        with closing(HTTPConnection('127.0.0.1',server.server_port,timeout=4)) as c:
+                            c.request(method,path,headers=headers or {},body=body)
+                            r = c.getresponse()
+                            return r.status,r.read().decode()
+                    auth = {'Tailscale-User-Login':'owner'}
+                    self.assertEqual(call('GET','/matching')[0],403)
+                    status,html = call('GET','/matching?view=pending',auth)
+                    self.assertEqual(status,200)
+                    token = re.search('name="token" value="([^"]+)"',html)[1]
+                    body = urlencode(dict(token=token,platform='x',account='someone',contact='someone example',decision='confirm'))
+                    headers = {**auth,'Content-Type':'application/x-www-form-urlencoded'}
+                    self.assertEqual(call('POST','/matching',headers,body)[0],403)
+                    headers['Origin'] = origin
+                    self.assertTrue(view.take_lock(lock))
+                    self.assertEqual(call('POST','/matching',headers,body)[0],409)
+                    view.drop_lock(lock)
+                    self.assertEqual(call('POST','/matching',headers,body)[0],303)
+                    self.assertIn('Someone Exampl',call('GET','/matching?view=confirm',auth)[1])
+                    with closing(g.connect(graph)) as db:
+                        g.crossref(db)
+                        self.assertEqual(db.execute('select tier from link').fetchone(),('id',))
+                finally:
+                    server.shutdown()
+                    t.join()
+
+
+NOW = '2026-12-01T00:00:00+00:00'
+
+
+def seeded(tmp):
+    """graph.db with two ranked people, three suggestions (one hostile bio), and a review file."""
+    graph = Path(tmp) / 'graph.db'
+    (Path(tmp) / 'Review').mkdir()
+    (Path(tmp) / 'Review/relationship-review.json').write_text(json.dumps({'people': [
+        {'id': 'r1', 'name': 'Jane Doe', 'first_contact': '2026-12-09', 'last_contact': '2026-12-10'},
+        {'id': 'r2', 'name': 'Sam Lee', 'first_contact': '2026-11-30', 'last_contact': '2026-12-01'},
+        {'id': 'r3', 'name': 'Old Timer', 'first_contact': '2020-01-01', 'last_contact': '2020-02-01'}]}))
+    with closing(g.connect(graph)) as db:
+        g.ingest_contacts(db, [('r1', 'Jane Doe'), ('r2', 'Sam Lee'), ('r3', 'Old Timer')], 'ranked')
+        for who, plat, acct, bio, method in (
+                ('jane doe', 'tiktok', 'janedoe', 'Potter <script>alert(1)</script>', 'same_username'),
+                ('sam lee', 'x', 'samlee', 'hello', 'name_search'),
+                ('jane doe', 'mastodon', 'jane@example.social', '', 'bio_link')):
+            discovery.suggest(db, who, discovery.Candidate(plat, acct, acct, who.title(), bio), method, 'because <b>', NOW)
+        g.crossref(db)
+    return graph
+
+
+class UndoSuggested(unittest.TestCase):
+    def test_undo_of_a_confirmed_suggestion_removes_the_discovered_connection(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(g.connect(seeded(tmp))) as db:
+            discovery.confirm(db, Path(tmp) / 'Pilot/watch-decisions.json', 'jane doe', 'tiktok', 'janedoe')
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM connection WHERE relation='discovered'").fetchone(), (1,))
+            view.save(db, ('tiktok', 'janedoe', 'jane doe'), 'undo', '')
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM connection WHERE relation='discovered'").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM link WHERE account='janedoe'").fetchone(), (0,))
+            self.assertIn(('tiktok', 'janedoe'), [(s['platform'], s['account']) for s in discovery.pending(db)])  # back to suggested
+
+
+class Discovery(unittest.TestCase):
+    def test_bio_is_escaped(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(g.connect(seeded(tmp))) as db:
+            html = view.page(db, section='suggested')
+            self.assertNotIn('<script>', html)
+            self.assertNotIn('<b>', html)
+            self.assertIn('&lt;script&gt;', html)
+
+    def test_suggested_tab_cards_and_counts(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(g.connect(seeded(tmp))) as db:
+            html = view.page(db, 't', section='suggested')
+            self.assertIn('Suggested accounts (3)', html)
+            self.assertIn('https://www.tiktok.com/@janedoe', html)
+            self.assertIn('https://example.social/@jane', html)
+            self.assertIn('Confirm and watch', html)
+            self.assertIn('Not them', html)
+            self.assertIn('also adds the person to Watch', html)
+            self.assertNotIn('does not turn on watching', html)
+            self.assertLess(html.index('Suggested accounts'), html.index('Not yet connected'))
+            self.assertLess(html.index('Not yet connected'), html.index('Needs review'))
+
+    def test_suggested_tab_groups_cards_per_person_and_counts_unconnected(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(g.connect(seeded(tmp))) as db:
+            people = view.unconnected_people(db, Path(tmp), frozenset())
+            html = view.page(db, 't', section='suggested', people=people)
+            self.assertIn('Not yet connected (3)', html)
+            self.assertEqual(html.count('<h3>Jane Doe</h3>'), 1)
+            self.assertEqual(html.count('<h3>Sam Lee</h3>'), 1)
+
+    def test_nav_counts_unconnected_on_default_http_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seeded(tmp)
+
+            def go(call, auth, origin):
+                self.assertIn('Not yet connected (3)', call('GET', '/matching', auth)[1])
+            self.run_server(tmp, go)
+
+    def test_profile_urls(self):
+        self.assertEqual(discovery.profile_url('tiktok', 'ada'), 'https://www.tiktok.com/@ada')
+        self.assertEqual(discovery.profile_url('youtube', 'ada'), 'https://www.youtube.com/@ada')
+        self.assertEqual(discovery.profile_url('youtube', 'UC' + 'a' * 20 + '_-'), 'https://www.youtube.com/channel/UC' + 'a' * 20 + '_-')
+        self.assertEqual(discovery.profile_url('mastodon', 'ada@fosstodon.org'), 'https://fosstodon.org/@ada')
+        self.assertIsNone(discovery.profile_url('mastodon', 'ada@evil.org/x'))
+        self.assertEqual(discovery.profile_url('bluesky', 'did:plc:abc123'), 'https://bsky.app/profile/did:plc:abc123')
+        self.assertEqual(discovery.profile_url('bluesky', 'ada.bsky.social'), 'https://bsky.app/profile/ada.bsky.social')
+        self.assertIsNone(discovery.profile_url('tiktok', 'a b'))
+
+    def test_not_connected_tab_lists_newest_first_with_suggestions(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(g.connect(seeded(tmp))) as db:
+            people = view.unconnected_people(db, Path(tmp), frozenset())
+            html = view.page(db, 't', section='unconnected', people=people)
+            self.assertIn('Not yet connected (3)', html)
+            self.assertLess(html.index('Jane Doe'), html.index('Sam Lee'))
+            self.assertLess(html.index('Sam Lee'), html.index('Old Timer'))
+            self.assertIn('2026-12-09', html)
+            self.assertIn('Nothing found yet', html)
+            self.assertIn('Confirm and watch', html)
+            jane, sam, old = (html.index(f'<h3>{n}</h3>') for n in ('Jane Doe', 'Sam Lee', 'Old Timer'))
+            self.assertTrue(jane < html.index('tiktok.com/@janedoe') < sam and jane < html.index('example.social/@jane') < sam)
+            self.assertTrue(sam < html.index('x.com/samlee') < old)
+            self.assertIn('Nothing found yet', html[old:])
+            self.assertEqual(view.unconnected_people(db, Path(tmp), frozenset({'Sam Lee'}))[1]['name'], 'Old Timer')
+
+    def test_missing_review_file_shows_notice(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(g.connect(Path(tmp) / 'graph.db')) as db:
+            self.assertIsNone(view.unconnected_people(db, Path(tmp), frozenset()))
+            self.assertIn('No people list yet', view.page(db, section='unconnected', people=None))
+
+    def run_server(self, tmp, fn, self_names=frozenset()):
+        graph, lock, origin = Path(tmp) / 'graph.db', Path(tmp) / 'Pilot/refresh.lock', 'https://private.example'
+        (Path(tmp) / 'Pilot').mkdir(exist_ok=True)
+        with ThreadingHTTPServer(('127.0.0.1', 0), view.handler(graph, lock, 'owner', origin, self_names)) as server:
+            t = Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                def call(method, path, headers=None, body=None):
+                    with closing(HTTPConnection('127.0.0.1', server.server_port, timeout=4)) as c:
+                        c.request(method, path, headers=headers or {}, body=body)
+                        r = c.getresponse()
+                        return r.status, r.read().decode()
+                fn(call, {'Tailscale-User-Login': 'owner'}, origin)
+            finally:
+                server.shutdown()
+                t.join()
+
+    def test_suggestion_confirm_over_http_sets_watch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            graph = seeded(tmp)
+
+            def go(call, auth, origin):
+                status, html = call('GET', '/matching', auth)
+                self.assertEqual(status, 200)
+                self.assertIn('aria-current="page">Suggested accounts', html)
+                token = re.search('name="token" value="([^"]+)"', html)[1]
+                body = urlencode(dict(token=token, action='suggest', platform='tiktok', account='janedoe',
+                                      contact='jane doe', decision='confirm', display='Profile Name Jane', view='suggested'))
+                headers = {**auth, 'Content-Type': 'application/x-www-form-urlencoded', 'Origin': origin}
+                r = call('POST', '/matching', headers, body)
+                self.assertEqual(r[0], 303)
+                self.assertEqual(json.loads((Path(tmp) / 'Pilot/watch-decisions.json').read_text()), {'r1': 'watch'})
+                with closing(g.connect(graph)) as db:
+                    self.assertEqual(db.execute("select decision, display_name from identity_override where account='janedoe'").fetchone(), ('confirm', None))
+                    self.assertEqual(g.display_names(db), {})   # the profile's name never renames the person
+                self.assertEqual(call('GET', '/matching?view=unconnected', auth)[0], 200)
+            self.run_server(tmp, go)
+
+    def test_suggestion_reject_and_conflict_over_http(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            graph = seeded(tmp)
+            with closing(g.connect(graph)) as db, db:
+                db.execute("INSERT INTO identity_override VALUES ('x','samlee','john roe','confirm','John Roe')")
+
+            def go(call, auth, origin):
+                token = re.search('name="token" value="([^"]+)"', call('GET', '/matching?view=unconnected', auth)[1])[1]
+                headers = {**auth, 'Content-Type': 'application/x-www-form-urlencoded', 'Origin': origin}
+
+                def post(**kw):
+                    return call('POST', '/matching', headers, urlencode(dict(token=token, action='suggest', **kw)))
+                self.assertEqual(post(platform='mastodon', account='jane@example.social', contact='jane doe', decision='reject')[0], 303)
+                status, body = post(platform='x', account='samlee', contact='sam lee', decision='confirm')
+                self.assertEqual(status, 409)
+                self.assertIn('already confirmed for a different contact', body)
+                self.assertEqual(post(platform='x', account='samlee', contact='sam lee', decision='bogus')[0], 400)
+                self.assertFalse((Path(tmp) / 'Pilot/watch-decisions.json').exists())
+            self.run_server(tmp, go)
+
+    def test_suggestion_without_token_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seeded(tmp)
+
+            def go(call, auth, origin):
+                headers = {**auth, 'Content-Type': 'application/x-www-form-urlencoded', 'Origin': origin}
+                body = urlencode(dict(token='nope', action='suggest', platform='tiktok', account='janedoe',
+                                      contact='jane doe', decision='confirm'))
+                self.assertEqual(call('POST', '/matching', headers, body)[0], 403)
+                self.assertFalse((Path(tmp) / 'Pilot/watch-decisions.json').exists())
+            self.run_server(tmp, go)

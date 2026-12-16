@@ -1,0 +1,45 @@
+{
+  "backfill_days": 365,
+  "relationship_days": 90,
+  "social_days": 30,
+  "interactions": [
+    {
+      "id": "sample-chat",
+      "kind": "interaction_json",
+      "file": "interactions.demo.json"
+    }
+  ],
+  "social": [
+    {
+      "id": "sample-social",
+      "network": "instagram",
+      "kind": "social_json",
+      "file": "social.demo.json"
+    }
+  ],
+  "people": [
+    {
+      "id": "maya",
+      "name": "Maya Chen",
+      "aliases": [
+        "beeper:Signal:@maya:example.org"
+      ],
+      "social": {
+        "sample-social": "maya"
+      },
+      "routes": [
+        {
+          "email": "maya@example.org"
+        }
+      ]
+    },
+    {
+      "id": "riley",
+      "name": "Riley Ortiz",
+      "candidate": true,
+      "social": {
+        "sample-social": "riley"
+      }
+    }
+  ]
+}
