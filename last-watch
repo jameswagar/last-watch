@@ -18,6 +18,7 @@ COMMANDS = {
     'refresh': ('refresh', 'Refresh connections, profiles and the dashboard over a trailing window of N days'),
     'discover': ('discover', 'Suggest accounts for people you talk to; read-only'),
     'judge': ('judge', 'Label posts with the Jev decision model (cached, rules fallback)'),
+    'settings': ('settings', 'Print the settings in effect; --check validates the settings file'),
 }
 
 

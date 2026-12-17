@@ -13,6 +13,7 @@ import sqlite3
 import contact_sync as cs
 import graph_store as g
 from refresh import drop_lock, take_lock
+import settings
 
 SOURCE = 'beeper-all'
 MIN_RATIO = cs.MIN_RATIO
@@ -54,11 +55,18 @@ def run(graph, index, lock, review=None, min_ratio=MIN_RATIO):
             'renamed': renamed, 'unneeded_corrections': unneeded, 'orphaned': orphaned, 'review_names_updated': reviewed}
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
+SETTINGS = {'beeper_index': ('beeper_index', lambda v: Path(v) if v else None)}
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, epilog='--beeper-index left out takes its value from the Settings file.')
     p.add_argument('--data', type=Path, required=True)
-    p.add_argument('--beeper-index', type=Path, required=True)
-    a = p.parse_args()
+    p.add_argument('--beeper-index', type=Path)
+    settings.bind(p, SETTINGS)
+    a = p.parse_args(argv)
+    settings.resolve(p, a, a.data, SETTINGS)
+    if not a.beeper_index:
+        p.error('--beeper-index is required (or set Beeper index in Settings)')
     s = run(a.data / 'graph.db', a.beeper_index, a.data / 'Pilot/refresh.lock', a.data / 'Review/relationship-review.json')
     print(f"contacts {s['contacts']} added {s['added']} removed {s['removed']} renamed {len(s['renamed'])} "
           f"review-names {s['review_names_updated']}")

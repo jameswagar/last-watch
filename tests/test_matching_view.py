@@ -325,3 +325,104 @@ class DismissEndpoint(unittest.TestCase):
                 finally:
                     server.shutdown()
                     t.join()
+
+
+class SettingsTab(unittest.TestCase):
+    """Matching → Settings: form, review, save, undo, races and escaping, under Matching's owner/origin/token rules."""
+    def test_review_save_undo_and_refusals(self):
+        import html as htmllib
+        import settings, settings_view
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            graph, lock = data/'graph.db', data/'refresh.lock'
+            with closing(g.connect(graph)):
+                pass
+            origin = 'https://private.example'
+            with ThreadingHTTPServer(('127.0.0.1',0),view.handler(graph,lock,'owner',origin)) as server:
+                t = Thread(target=server.serve_forever,daemon=True)
+                t.start()
+                try:
+                    def call(method, path='/matching?view=settings', body=None, headers=None):
+                        with closing(HTTPConnection('127.0.0.1',server.server_port,timeout=4)) as c:
+                            c.request(method, path, headers=headers or {}, body=body)
+                            r = c.getresponse()
+                            return r.status, r.read().decode(), r.getheader('Location')
+                    auth = {'Tailscale-User-Login':'owner'}
+                    post_headers = {**auth, 'Content-Type':'application/x-www-form-urlencoded', 'Origin': origin}
+                    status, page, _ = call('GET', headers=auth)
+                    self.assertEqual(status, 200)
+                    for f in settings.FIELDS.values():
+                        self.assertIn(f'for="{f.key}"', page)
+                    self.assertIn('Review changes', page)
+                    self.assertIn('No changes yet.', page)
+                    token = re.search('name="token" value="([^"]+)"', page)[1]
+                    texts = settings_view.current_texts(data)[0]
+                    post = lambda **kw: call('POST', '/matching', urlencode({'token': token, **kw}), post_headers)
+
+                    self.assertEqual(call('POST', '/matching', urlencode({'token': token, 'action': 'settings_review', **texts}),
+                                          {**auth, 'Content-Type':'application/x-www-form-urlencoded'})[0], 403)          # no Origin
+                    self.assertEqual(post(**{**texts, 'action': 'settings_review', 'token': 'wrong'})[0], 403)
+
+                    status, page, _ = post(action='settings_review', **{**texts, 'dismiss_days': '0'})
+                    self.assertEqual(status, 400)
+                    self.assertIn('must be between 1 and 365', page)
+                    self.assertEqual(settings.version(data), 'none')                                                      # nothing saved
+
+                    status, page, _ = post(action='settings_review', **texts)
+                    self.assertIn('Nothing changed.', page)
+
+                    status, page, _ = post(action='settings_review', **{**texts, 'dismiss_days': '14', 'bluesky_actor': '<script>alert(1)</script>'})
+                    self.assertEqual(status, 200)
+                    self.assertNotIn('<script>alert(1)', page)
+                    self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', page)
+                    self.assertIn('<td>30</td><td>14</td>', page)
+                    values = htmllib.unescape(re.search('name="values" value="([^"]+)"', page)[1])
+                    base = re.search('name="base" value="([^"]+)"', page)[1]
+                    self.assertEqual(settings.version(data), 'none')                                                      # review saves nothing
+
+                    status, _, location = post(action='settings_save', values=values, base=base)
+                    self.assertEqual((status, location), (303, '/matching?saved=1&view=settings'))
+                    self.assertEqual(settings.load(data)['dismiss_days'], 14)
+                    status, page, _ = call('GET', '/matching?view=settings&saved=1', headers=auth)
+                    self.assertIn('value="14"', page)
+                    self.assertIn('Dismissed posts kept, Bluesky account', page)                                         # recent changes
+
+                    self.assertEqual(post(action='settings_save', values=values, base=base)[:2], (409, 'Settings changed meanwhile; review again.'))
+                    self.assertEqual(post(action='settings_undo')[0], 303)
+                    self.assertEqual(settings.load(data)['dismiss_days'], 30)
+                finally:
+                    server.shutdown()
+                    t.join()
+
+    def test_self_names_come_from_settings_at_each_request(self):
+        import settings
+        from datetime import datetime as dt, timezone as tz
+        with tempfile.TemporaryDirectory() as tmp:
+            graph = seeded(tmp)
+            handler = view.handler(graph, Path(tmp)/'lock', 'owner', 'https://private.example')
+            names = lambda: handler.names(None)[0]
+            self.assertEqual(names(), frozenset())
+            settings.save(Path(tmp), {'self_names': ['Jane Doe']}, dt(2026, 12, 17, tzinfo=tz.utc))
+            self.assertEqual(names(), frozenset({'Jane Doe'}))
+            (Path(tmp)/'Settings/settings.json').write_text('{broken')
+            self.assertEqual(handler.names(None), (frozenset(), 'The settings file is invalid, so your own name may be listed below. Fix it under Settings.'))
+            fixed = view.handler(graph, Path(tmp)/'lock', 'owner', 'https://private.example', frozenset({'Flag Name'}))
+            self.assertEqual(fixed.names(None)[0], frozenset({'Flag Name'}))
+
+
+class SettingsBrokenFile(unittest.TestCase):
+    def test_a_broken_file_is_shown_with_its_problems_and_can_be_fixed(self):
+        import settings, settings_view
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data/'Settings').mkdir()
+            (data/'Settings/settings.json').write_text(json.dumps({'schema_version': 1, 'values': {'dismiss_days': 0, 'bogus': 1}}))
+            texts, errors = settings_view.current_texts(data)
+            self.assertEqual((texts['dismiss_days'], set(errors)), ('0', {'dismiss_days', 'bogus'}))
+            page = settings_view.form(texts, errors, 't', '/matching')
+            self.assertIn('2 settings need attention.', page)
+            self.assertIn('<li>bogus: not a Last Watch setting</li>', page)
+            values, problems = settings_view.parse({**texts, 'dismiss_days': '30'})
+            self.assertEqual(problems, {})
+            html = settings_view.review({'dismiss_days': [None, 30]}, values, settings.version(data), 't', '/matching')
+            self.assertIn('<td>(invalid)</td><td>30</td>', html)

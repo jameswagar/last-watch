@@ -24,6 +24,7 @@ import contact_sync as cs
 import graph_store as g
 import relationship_extract as extractor
 import relationship_rank as ranker
+import settings
 from refresh import drop_lock, take_lock
 
 HERE = Path(__file__).resolve().parent
@@ -260,26 +261,39 @@ def report(a, result, new_rows):
             'decided_missing': missing, 'rows': {s: len(new_rows[s]) for s in SOURCES}, 'notes': result['notes']}
 
 
+SETTINGS = {  # option -> setting; an option left off the command line takes the settings file's value
+    'window_weeks': 'contact_window_weeks', 'own': 'own_addresses', 'self_name': 'self_names',
+    'beeper_index': ('beeper_index', lambda v: Path(v) if v else None), 'no_godwit': ('godwit', lambda v: not v),
+    'gmail': ('gmail_identities', lambda v: [[c['home'], c['address']] for c in v]), 'remote': 'remote_hosts',
+    'calendar': ('calendar_required', lambda v: [Path(x) for x in v]),
+    'calendar_optional': ('calendar_optional', lambda v: [Path(x) for x in v]),
+    'calendar_python': ('calendar_python', lambda v: v or sys.executable)}
+
+
 def parse(argv=None):
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(description=__doc__, epilog='Options left out take their value from the Settings file (last-watch settings).')
     p.add_argument('--data', type=Path, required=True)
-    p.add_argument('--window-weeks', type=float, default=260, help='Interaction window in weeks')
-    p.add_argument('--own', action='append', required=True, help='Own mail/calendar address (repeat)')
-    p.add_argument('--self-name', action='append', default=[], help='Your own name as it appears in contacts; never listed (repeat)')
+    p.add_argument('--window-weeks', type=float, help='Interaction window in weeks')
+    p.add_argument('--own', action='append', help='Own mail/calendar address (repeat)')
+    p.add_argument('--self-name', action='append', help='Your own name as it appears in contacts; never listed (repeat)')
     p.add_argument('--beeper-index', type=Path)
     p.add_argument('--godwit-db', type=Path)
     p.add_argument('--no-godwit', action='store_true', help='Skip local Godwit mail (use --gmail instead)')
-    p.add_argument('--gmail', nargs=2, action='append', default=[], metavar=('HERMES_HOME', 'ACCOUNT'),
+    p.add_argument('--gmail', nargs=2, action='append', metavar=('HERMES_HOME', 'ACCOUNT'),
                    help='Read this account over the Gmail API (repeat); every listed account must succeed')
-    p.add_argument('--remote', action='append', default=[], help='ssh host whose Beeper and mail to include (repeat)')
+    p.add_argument('--remote', action='append', help='ssh host whose Beeper and mail to include (repeat)')
     p.add_argument('--max-cache-days', type=float, default=35)
-    p.add_argument('--calendar', action='append', default=[], type=Path, help='HERMES_HOME of a required calendar identity')
-    p.add_argument('--calendar-optional', action='append', default=[], type=Path, help='HERMES_HOME of a best-effort calendar identity')
-    p.add_argument('--calendar-python', default=sys.executable)
+    p.add_argument('--calendar', action='append', type=Path, help='HERMES_HOME of a required calendar identity')
+    p.add_argument('--calendar-optional', action='append', type=Path, help='HERMES_HOME of a best-effort calendar identity')
+    p.add_argument('--calendar-python')
     p.add_argument('--dry-run', action='store_true', help='Collect and compare; write nothing')
+    settings.bind(p, SETTINGS)
     a = p.parse_args(argv)
+    settings.resolve(p, a, a.data, SETTINGS)
+    if not a.own:
+        p.error('at least one --own address is required (or set Your email addresses in Settings)')
     if not a.calendar:
-        p.error('at least one --calendar is required')
+        p.error('at least one --calendar is required (or set Calendars (required) in Settings)')
     return a
 
 

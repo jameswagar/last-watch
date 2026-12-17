@@ -2,6 +2,7 @@
 import argparse
 from contextlib import closing
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 import json
 from html import escape as e
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +16,8 @@ import connected
 import corrections
 import discovery
 import dismissals
+import settings
+import settings_view
 import graph_store as g
 from watchlist import account_key
 from network_names import network_name
@@ -23,7 +26,7 @@ from refresh import take_lock, drop_lock
 PATH = '/matching'
 DISMISS = PATH + '/dismiss'  # called by the dashboard page on the same origin
 DISMISS_PATHS = (DISMISS, '/dismiss')  # tailscale serve strips its /matching mount, as it does for '/'
-VIEWS = ('suggested','unconnected','pending','confirm','reject','names')
+VIEWS = ('suggested','unconnected','pending','confirm','reject','names','settings')
 
 
 EVIDENCE = {
@@ -154,7 +157,7 @@ def not_connected_section(db, token, people):
     return ''.join(out) or '<p>Everyone you talk to is connected somewhere.</p>'
 
 
-def page(db, token='', section='pending', saved=False, active=frozenset(), people=None):
+def page(db, token='', section='pending', saved=False, active=frozenset(), people=None, settings_html='', warning=''):
     records = rows(db, active)
     fixes = corrections.listing(db)
     tabs = [('pending','Needs review'),('confirm','Confirmed'),('reject','Not a match')]
@@ -163,6 +166,7 @@ def page(db, token='', section='pending', saved=False, active=frozenset(), peopl
            + tab('unconnected', f'Not yet connected ({len(people) if people is not None else 0})') + ' '
            + ' '.join(tab(k, f'{label} ({sum(r[3]==k for r in records)})') for k,label in tabs))
     nav += f' <a href="{PATH}?view=names"'+(' aria-current="page"' if section=='names' else '')+f'>Name corrections ({len(fixes)})</a>'
+    nav += f' <a href="{PATH}?view=settings"'+(' aria-current="page"' if section=='settings' else '')+'>Settings</a>'
     cards = []
     for site, account, norm, decision, display, contact, social, relation, observed, sources, tier in records:
         if decision != section:
@@ -180,7 +184,7 @@ def page(db, token='', section='pending', saved=False, active=frozenset(), peopl
                      f'<div><dt>Your contact</dt><dd>{e(contact)}</dd></div><div><dt>Social profile</dt><dd>{link}</dd></div></dl>'
                      f'<p class="muted">{e(evidence)}<br>Contact source: {e(sources or "not in current graph")} · Social snapshot: {e((observed or "unknown")[:10])}</p>'
                      f'<form method="post" action="{PATH}">{hidden}{name}<div>{actions}</div></form></article>')
-    notice = '<p role="status">Saved.</p>' if saved else ''
+    notice = ('<p role="status">Saved.</p>' if saved else '') + (f'<p class="error" role="alert">{e(warning)}</p>' if warning else '')
     content = ''.join(cards) or '<p>No pairs in this view.</p>'
     if section == 'names':
         content = names_section(db, token, fixes)
@@ -188,15 +192,19 @@ def page(db, token='', section='pending', saved=False, active=frozenset(), peopl
         content = suggestions_section(db, token)
     elif section == 'unconnected':
         content = not_connected_section(db, token, people)
+    elif section == 'settings':
+        content = settings_html
     return f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Matching · Last Watch</title><style>
-:root{{color-scheme:light dark}}body{{font:16px system-ui;max-width:54rem;margin:2rem auto;padding:0 1rem;line-height:1.55}}a{{color:LinkText}}nav{{display:flex;flex-wrap:wrap;gap:.8rem}}[aria-current]{{font-weight:bold}}article{{border:1px solid GrayText;border-radius:.55rem;margin:1rem 0;padding:1rem}}dl{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.8rem}}dt,small,.muted{{color:GrayText}}dd{{margin:0;font-size:1.15rem;font-weight:600}}form div{{margin-top:.55rem}}input,button{{font:inherit;padding:.35rem .65rem;margin:.15rem}}input{{max-width:90%}}
+:root{{color-scheme:light dark}}body{{font:16px system-ui;max-width:54rem;margin:2rem auto;padding:0 1rem;line-height:1.55}}a{{color:LinkText}}nav{{display:flex;flex-wrap:wrap;gap:.8rem}}[aria-current]{{font-weight:bold}}article{{border:1px solid GrayText;border-radius:.55rem;margin:1rem 0;padding:1rem}}dl{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.8rem}}dt,small,.muted{{color:GrayText}}dd{{margin:0;font-size:1.15rem;font-weight:600}}form div{{margin-top:.55rem}}input,button{{font:inherit;padding:.35rem .65rem;margin:.15rem}}input{{max-width:90%}}{settings_view.STYLE}
 </style><main><p><a href="/">← Last Watch feed</a></p><h1>Matching</h1><p>Review suggested accounts, spelling matches and names here. Confirming a suggested account also adds the person to Watch.</p>
 <nav aria-label="Matching status">{nav}</nav>{notice}{content}</main></html>'''
 
 
 def handler(graph, lock, owner, origin, self_names=frozenset()):
+    """self_names given on the command line win; otherwise they are read from Settings at each request."""
     token = secrets.token_urlsafe(32)
+    data = graph.parent
     history = graph.parent / 'Pilot/history.sqlite3'
     decisions_path = graph.parent / 'Pilot/watch-decisions.json'
 
@@ -283,9 +291,68 @@ def handler(graph, lock, owner, origin, self_names=frozenset()):
             section = q.get('view',['suggested'])[0]
             if section not in VIEWS:
                 section = 'suggested'
+            self.show(section, saved=q.get('saved')==['1'])
+
+        def names(self):
+            """(self names, warning). An invalid settings file is reported on the page, never silently ignored."""
+            if self_names:
+                return self_names, ''
+            try:
+                return frozenset(settings.load(data)['self_names']), ''
+            except settings.SettingsError:
+                return frozenset(), 'The settings file is invalid, so your own name may be listed below. Fix it under Settings.'
+
+        def show(self, section, status=200, saved=False, settings_html=None):
+            if section == 'settings' and settings_html is None:
+                texts, errors = settings_view.current_texts(data)
+                settings_html = settings_view.form(texts, errors, token, PATH) + self.recent()
+            names, warning = self.names()
             with closing(sqlite3.connect(graph.resolve().as_uri()+'?mode=ro', uri=True)) as db:
-                people = unconnected_people(db, graph.parent, self_names)
-                self.respond(200,page(db,token,section,q.get('saved')==['1'],active_accounts(history),people))
+                people = unconnected_people(db, data, names)
+                self.respond(status,page(db,token,section,saved,active_accounts(history),people,settings_html or '',warning))
+
+        def recent(self):
+            try:
+                zone = ZoneInfo(settings.load(data)['display_timezone'])
+            except settings.SettingsError:
+                zone = timezone.utc
+            return settings_view.recent(settings.history(data), token, PATH, zone)
+
+        def settings_post(self, form):
+            action = form['action']
+            if action == 'settings_undo':
+                try:
+                    settings.undo(data, datetime.now(timezone.utc))
+                except settings.SettingsError as exc:
+                    return self.respond(409, e(f'The previous settings are no longer valid: {exc}'))
+                except ValueError as exc:
+                    return self.respond(409, e(str(exc)))
+                return self.respond(303, location=f'{PATH}?saved=1&view=settings')
+            if action == 'settings_save':
+                try:
+                    values = json.loads(form['values'])
+                except (KeyError, ValueError):
+                    return self.respond(400, 'Invalid form.')
+                if form.get('base') != settings.version(data):
+                    return self.respond(409, 'Settings changed meanwhile; review again.')
+                try:
+                    settings.save(data, values, datetime.now(timezone.utc))
+                except settings.SettingsError as exc:
+                    texts = {k: settings.to_text(f, values[k]) if k in values else '' for k, f in settings.FIELDS.items()}
+                    return self.show('settings', 400, settings_html=settings_view.form(texts, exc.errors, token, PATH))
+                return self.respond(303, location=f'{PATH}?saved=1&view=settings')
+            texts = {k: form.get(k, '') for k in settings.FIELDS}
+            values, errors = settings_view.parse(form)
+            if errors:
+                return self.show('settings', 400, settings_html=settings_view.form(texts, errors, token, PATH))
+            try:
+                current = settings.load(data)
+            except settings.SettingsError:
+                current = {k: None for k in settings.FIELDS}
+            changes = {k: [current[k], values[k]] for k in settings.FIELDS if current[k] != values[k]}
+            if not changes:
+                return self.show('settings', settings_html=settings_view.form(texts, {}, token, PATH, '<p role="status">Nothing changed.</p>') + self.recent())
+            self.show('settings', settings_html=settings_view.review(changes, values, settings.version(data), token, PATH))
 
         do_HEAD = do_GET
 
@@ -298,12 +365,17 @@ def handler(graph, lock, owner, origin, self_names=frozenset()):
                 return self.dismiss()
             try:
                 size = int(self.headers.get('Content-Length',''))
-                if not 0 < size <= 4096:
+                if not 0 < size <= 65536:
                     raise ValueError()
-                data = parse_qs(self.rfile.read(size).decode(), max_num_fields=10)
+                data = parse_qs(self.rfile.read(size).decode(), max_num_fields=80, keep_blank_values=True)
                 if any(len(x)!=1 for x in data.values()) or not secrets.compare_digest(data.get('token',[''])[0],token):
                     return self.respond(403,'Reload the page before saving.')
                 action = data.get('action',[''])[0]
+                if action in settings_view.ACTIONS:
+                    return self.settings_post({k: v[0] for k, v in data.items()})
+                if size > 4096 or len(data) > 10:
+                    raise ValueError()
+                data = {k: v for k, v in data.items() if v != ['']}  # other forms never relied on blank fields
                 if action in ('correct','remove'):
                     key = None
                     decision = ''
@@ -354,7 +426,7 @@ def main():
     graph = a.data/'graph.db'
     with closing(g.connect(graph)):
         pass
-    with ThreadingHTTPServer(('127.0.0.1',a.port),handler(graph,a.data/'Pilot/refresh.lock',a.owner,a.origin,frozenset(a.self_name))) as server:
+    with ThreadingHTTPServer(('127.0.0.1',a.port),handler(graph,a.data/'Pilot/refresh.lock',a.owner,a.origin,frozenset(a.self_name))) as server:  # empty: from Settings
         print(f'Matching on {server.server_address}',flush=True)
         server.serve_forever()
 

@@ -4,7 +4,8 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stderr
+import io
 from pathlib import Path
 from unittest import mock
 
@@ -303,6 +304,25 @@ class PublishTest(unittest.TestCase):
         direct = [row('p1', 'Pat Both'), row('p2', ' sam owner ')]
         self.assertEqual(len(review.build_people(direct, cal, END)), 3)
         self.assertEqual([p['name'] for p in review.build_people(direct, cal, END, ['Sam Owner']).values()], ['Pat Both'])
+
+    def test_audit_options_come_from_settings_and_flags_win(self):
+        import settings
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d) / 'home'
+            home.mkdir()
+            settings.save(Path(d), {'own_addresses': ['sam@example.org'], 'self_names': ['Sam Owner'], 'contact_window_weeks': 52, 'godwit': False,
+                                    'gmail_identities': [{'address': 'sam@example.org', 'home': str(home)}], 'calendar_required': [str(home)],
+                                    'remote_hosts': ['mac-two.local']}, datetime(2026, 12, 17, tzinfo=timezone.utc))
+            a = rf.parse(['--data', d])
+            self.assertEqual((a.own, a.self_name, a.window_weeks, a.no_godwit, a.gmail, a.calendar, a.remote),
+                             (['sam@example.org'], ['Sam Owner'], 52, True, [[str(home), 'sam@example.org']], [home], ['mac-two.local']))
+            self.assertEqual(a.calendar_python, sys.executable)
+            self.assertEqual(rf.parse(['--data', d, '--window-weeks', '10', '--own', 'x@example.org']).own, ['x@example.org'])
+
+    def test_audit_without_own_addresses_anywhere_is_refused(self):
+        with tempfile.TemporaryDirectory() as d, self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            rf.parse(['--data', d, '--calendar', 'c'])
 
     def test_self_name_reaches_the_review(self):
         self.assertEqual(rf.parse(['--data', 'x', '--own', 'a@b', '--calendar', 'c', '--self-name', 'Sam Owner']).self_name, ['Sam Owner'])

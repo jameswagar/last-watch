@@ -112,3 +112,22 @@ class ContactsRefreshTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ContactsSettings(unittest.TestCase):
+    def test_beeper_index_comes_from_settings_or_is_required(self):
+        import io, settings, tempfile
+        from contextlib import redirect_stderr
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        import contacts_refresh
+        with tempfile.TemporaryDirectory() as d, tempfile.NamedTemporaryFile() as beeper:
+            with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                contacts_refresh.main(['--data', d])
+            settings.save(Path(d), {'beeper_index': beeper.name}, datetime(2026, 12, 17, tzinfo=timezone.utc))
+            seen = []
+            with patch.object(contacts_refresh, 'run', lambda graph, index, *rest: (seen.append(index), {'contacts': 0, 'added': 0, 'removed': 0, 'renamed': [],
+                                                                                                    'review_names_updated': 0, 'orphaned': []})[1]):
+                with redirect_stderr(io.StringIO()), patch('sys.stdout', io.StringIO()):
+                    contacts_refresh.main(['--data', d])
+            self.assertEqual(seen, [Path(beeper.name)])

@@ -70,7 +70,7 @@ class Fakes:
 
 
 def args(data, **kw):
-    return SimpleNamespace(**{'data': data, 'port': 9333, 'cap': 50, 'window_weeks': 260, 'self_name': [], 'platform': None, **kw})
+    return SimpleNamespace(**{'data': data, 'port': 9333, 'cap': 50, 'window_weeks': 260, 'recheck_days': 28, 'pause_seconds': 20, 'self_name': [], 'platform': None, **kw})
 
 
 class Env(unittest.TestCase):
@@ -265,6 +265,28 @@ class Failure(Env):
         db, sleeps = graph(people), []
         self.go(people, db, Fakes(), ['x', 'instagram'], sleeps=sleeps, rand=lambda lo, hi: 3.5)
         self.assertEqual(sleeps, [23.5] * 5)  # six browser lookups across both networks
+
+    def test_the_pause_and_recheck_come_from_the_run_settings(self):
+        people = [person('a', 'Ann Alpha'), person('b', 'Bob Beta')]
+        db, sleeps = graph(people), []
+        self.go(people, db, Fakes(), ['x'], sleeps=sleeps, rand=lambda lo, hi: 0, pause_seconds=45)
+        self.assertEqual(sleeps, [45])
+        self.assertEqual(discover.queue(db, {'people': people}, {}, 'x', today=TODAY, recheck_days=7), [])   # both were just looked up
+        self.assertEqual(len(discover.queue(db, {'people': people}, {}, 'x', today=TODAY + __import__('datetime').timedelta(days=8), recheck_days=7)), 2)
+
+    def test_main_takes_discovery_settings_from_the_file(self):
+        import settings
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            settings.save(Path(d), {'self_names': ['Sam Owner'], 'discover_cap': 5, 'discover_recheck_days': 60, 'discover_pause_seconds': 30,
+                                    'contact_window_weeks': 52}, NOW)
+            seen = []
+            with patch.object(discover, '_queue_sizes', lambda a, today: (seen.append(a), {})[1]):
+                self.assertEqual(discover.main(['--data', d, '--dry-run']), 0)
+                discover.main(['--data', d, '--dry-run', '--cap', '2'])
+        a, b = seen
+        self.assertEqual((a.self_name, a.cap, a.recheck_days, a.pause_seconds, a.window_weeks), (['Sam Owner'], 5, 60, 30, 52))
+        self.assertEqual(b.cap, 2)
 
     def test_api_lookups_are_not_paced(self):
         people = [person('a', 'Ann Alpha'), person('b', 'Bob Beta')]

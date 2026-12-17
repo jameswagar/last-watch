@@ -33,6 +33,7 @@ LAST_WATCH = ROOT.parent / 'last-watch'
 sys.path.insert(0, str(ROOT))
 import graph_store  # noqa: E402
 import last_watch as lw  # noqa: E402
+import settings  # noqa: E402
 from pilot import youtube_channel  # noqa: E402
 
 CONNECTION_SITES = {'linkedin': 'connection', 'x': 'following', 'instagram': 'following', 'tiktok': 'following'}
@@ -154,7 +155,8 @@ def plan(a, browser_up, started=None):
              '--window-days', str(a.window_days), '--display-timezone', a.display_timezone, '--dashboard', str(data / 'Serve/index.html'),
              '--profile-data', str(data / 'Pilot/watchlist-profiles.json'), '--beeper-index', str(a.beeper_index),
              '--judgment-cache', str(data / 'judgments.db'), '--result', result,
-             '--review', str(data / 'Review/relationship-review.json'), '--decisions', str(data / 'Pilot/watch-decisions.json'), '--new-days', '30']
+             '--review', str(data / 'Review/relationship-review.json'), '--decisions', str(data / 'Pilot/watch-decisions.json'),
+             '--new-days', str(a.new_days), '--dismiss-days', str(a.dismiss_days)]
     for name in a.self_name:
         pilot += ['--self-name', name]
     reply = data / 'Pilot/reply-overrides.json'
@@ -230,32 +232,47 @@ def run_step(step, db_path, now=None):
     return result
 
 
+SETTINGS = {  # option -> setting; an option left off the command line takes the settings file's value
+    'window_days': 'post_window_days', 'self_name': 'self_names', 'bluesky_actor': 'bluesky_actor',
+    'beeper_index': ('beeper_index', lambda v: Path(v) if v else None), 'per_network': 'per_network',
+    'bluesky': 'bluesky_feed', 'judge_new': 'judge_new', 'hub': 'hub', 'mastodon': 'mastodon', 'youtube': 'youtube',
+    'youtube_channel': ('youtube_channels', lambda v: [f"{c['channel']}={c['name']}" for c in v]),
+    'facebook': 'facebook', 'instagram': 'instagram', 'display_timezone': 'display_timezone',
+    'send_email': 'send_email', 'email_to': 'email_to', 'dashboard_url': 'dashboard_url',
+    'new_days': 'new_contact_days', 'dismiss_days': 'dismiss_days'}
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 epilog='Options left out take their value from the Settings file (last-watch settings).')
     ap.add_argument('--data', type=Path, default=default_data(), help='Private Last Watch data directory (default: %(default)s)')
-    ap.add_argument('--window-days', type=int, default=lw.DEFAULT_WINDOW_DAYS, help='Trailing window in days (default: %(default)s)')
-    ap.add_argument('--self-name', action='append', default=[], required=False)
+    ap.add_argument('--window-days', type=int, help='Trailing window in days')
+    ap.add_argument('--self-name', action='append')
     ap.add_argument('--bluesky-actor', help='Your Bluesky handle or DID; enables Bluesky follows and the Bluesky feed')
     ap.add_argument('--beeper-index', type=Path, help='Beeper index.db for reply routes and Instagram handles')
-    ap.add_argument('--per-network', type=int, default=3, help='Profiles to sample per network per run (default: %(default)s)')
+    ap.add_argument('--per-network', type=int, help='Profiles to sample per network per run')
     ap.add_argument('--bluesky', action='store_true', help='Also read matched contacts\' public Bluesky posts (no account needed)')
     ap.add_argument('--judge-new', action='store_true', help='Score uncached eligible posts with Jev')
     ap.add_argument('--hub', action='store_true', help='Read the signed-in Hub lobby locally')
     ap.add_argument('--mastodon', action='store_true', help='Sample matched public Mastodon accounts')
     ap.add_argument('--youtube', action='store_true', help='Sample uploads from watched and confirmed YouTube channels')
-    ap.add_argument('--youtube-channel', action='append', default=[], metavar='CHANNEL=NAME',
+    ap.add_argument('--youtube-channel', action='append', metavar='CHANNEL=NAME',
                     help="A YouTube channel to watch for a person, as '@handle=Person Name' or 'UC<channel id>=Person Name' (repeat)")
     ap.add_argument('--launch-browser', action='store_true', help='Open the dedicated Last Watch browser first if it is not running')
     ap.add_argument('--port', type=int, default=9333)
     ap.add_argument('--no-facebook', dest='facebook', action='store_false')
     ap.add_argument('--no-instagram', dest='instagram', action='store_false')
     ap.add_argument('--skip-connections', action='store_true', help='Keep the stored LinkedIn/X connection snapshots')
-    ap.add_argument('--display-timezone', default='America/Los_Angeles')
+    ap.add_argument('--display-timezone')
     ap.add_argument('--send-email', action='store_true', help='Email the digest of this run after the dashboard is rebuilt')
     ap.add_argument('--email-to', help='Address the digest is sent to (required with --send-email)')
     ap.add_argument('--dashboard-url', help='Dashboard link printed at the top of the email (required with --send-email)')
+    ap.add_argument('--new-days', type=int, help='A contact counts as new this many days after first contact')
+    ap.add_argument('--dismiss-days', type=int, help='Dismissed posts stay findable this many days')
     ap.add_argument('--dry-run', action='store_true', help='Print the steps and what would be skipped, then exit')
+    settings.bind(ap, SETTINGS)
     a = ap.parse_args(argv)
+    settings.resolve(ap, a, a.data, SETTINGS)
     if a.window_days < 1:
         ap.error('window must be at least 1 day')
     if not a.beeper_index:

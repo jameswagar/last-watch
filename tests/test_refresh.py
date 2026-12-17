@@ -1,5 +1,5 @@
 import io, json, tempfile, unittest
-from contextlib import closing, redirect_stderr
+from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 
 import test_zeitgeist  # exposes scripts on import path
@@ -11,7 +11,8 @@ class Args:
     def __init__(self, **kw):
         base = dict(data=Path('/d'), window_days=30, self_name=['Sam Owner'], bluesky_actor='me.bsky.social', per_network=3,
                     instagram=True, facebook=True, bluesky=False, port=9333, networks=None, display_timezone='America/Los_Angeles', skip_connections=False, beeper_index=Path('/b/index.db'),
-                    email_to='me@example.org', dashboard_url='https://dashboard.example/', youtube_channel=[])
+                    email_to='me@example.org', dashboard_url='https://dashboard.example/', youtube_channel=[],
+                    new_days=30, dismiss_days=30)
         base.update(kw)
         self.__dict__.update(base)
 
@@ -61,6 +62,43 @@ class Plan(unittest.TestCase):
         pilot = next(s for s in steps if s.name == 'pilot')
         self.assertIn('--youtube', pilot.argv)
         self.assertEqual(pilot.argv[pilot.argv.index('--youtube-channel') + 1], '@fixturechannel=Ann Approved')
+
+    def test_new_contact_and_dismiss_periods_reach_the_pilot(self):
+        pilot = next(s for s in refresh.plan(Args(new_days=14, dismiss_days=7), browser_up=True) if s.name == 'pilot')
+        self.assertEqual(pilot.argv[pilot.argv.index('--new-days') + 1], '14')
+        self.assertEqual(pilot.argv[pilot.argv.index('--dismiss-days') + 1], '7')
+
+    def dry_run(self, data, *extra):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(refresh.main(['--data', str(data), '--dry-run', *extra]), 0)
+        return {line.split(':', 1)[0]: line.split(':', 1)[1].split() for line in out.getvalue().splitlines() if ':' in line and not line.startswith('SKIPPED')}
+
+    def test_settings_file_feeds_the_run_and_flags_win(self):
+        import settings
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as d, tempfile.NamedTemporaryFile() as beeper:
+            settings.save(Path(d), {'self_names': ['Sam Owner'], 'beeper_index': beeper.name, 'post_window_days': 45, 'dismiss_days': 9,
+                                    'youtube': True, 'youtube_channels': [{'channel': '@fixturechannel', 'name': 'Ann Approved'}],
+                                    'send_email': True, 'email_to': 'sam@example.org', 'dashboard_url': 'https://dash.example/'},
+                          datetime(2026, 12, 17, tzinfo=timezone.utc))
+            steps = self.dry_run(d, '--port', '1')
+            pilot, email = steps['pilot'], steps['email']
+            for flag, value in (('--window-days', '45'), ('--dismiss-days', '9'), ('--self-name', 'Sam'), ('--beeper-index', beeper.name)):
+                self.assertEqual(pilot[pilot.index(flag) + 1], value, flag)
+            self.assertIn('@fixturechannel=Ann', pilot)
+            self.assertEqual(email[email.index('--to') + 1], 'sam@example.org')
+            pilot = self.dry_run(d, '--port', '1', '--window-days', '10')['pilot']
+            self.assertEqual(pilot[pilot.index('--window-days') + 1], '10')
+
+    def test_an_invalid_settings_file_stops_the_refresh(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'Settings').mkdir()
+            (Path(d) / 'Settings/settings.json').write_text(json.dumps({'schema_version': 1, 'values': {'post_window_days': 2}}))
+            err = io.StringIO()
+            with self.assertRaises(SystemExit), redirect_stderr(err):
+                refresh.main(['--data', d, '--dry-run', '--beeper-index', '/b'])
+            self.assertIn('post_window_days', err.getvalue())
 
     def test_email_and_channel_settings_are_checked_before_anything_runs(self):
         base = ['--data', '/nonexistent', '--beeper-index', '/b/index.db', '--dry-run']

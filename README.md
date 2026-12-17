@@ -145,6 +145,21 @@ mode `0700`) and outside this repository.
    directly (TikTok profiles, confirmed YouTube channels, Instagram profiles); a channel that can't
    be read is reported without losing the others.
 
+## Settings
+
+Every tunable value lives in one owner-only file, `<data>/Settings/settings.json`. That covers your names and
+addresses, the contact and post windows, the dismiss period, the email recipient and dashboard link, which networks
+are read, watched YouTube channels, discovery pacing and the data sources. Edit it in **Matching → Settings**:
+**Review changes** shows a before/after of what changed, and only **Save** writes it. Every value is checked first, so
+a bad value is refused with the reason next to the field. The last 50 changes are kept, and **Undo last change**
+restores the previous values. Changes apply from the next run of each job; saving starts nothing. The schedule is not
+a setting: it stays with whatever runs the jobs (for example Hermes cron).
+
+`./last-watch settings` prints the values in effect, and `./last-watch settings --check` exits 1 if the file is invalid
+(the runbook route when the page is down). Precedence: a command-line flag wins for that one run, then the file,
+then the built-in default. An invalid file stops every run before it does anything, naming the setting; nothing falls
+back to defaults quietly.
+
 ## Not yet connected
 
 A person counts as **connected** when a linked account of theirs appears in a connection list Last
@@ -185,6 +200,7 @@ them; the daily refresh passes both.
 | `./last-watch refresh` | The daily run (see step 5) |
 | `./last-watch watchlist` | Sample watched people's profiles on each network |
 | `./last-watch pilot` | Collect feeds and build the dashboard |
+| `./last-watch settings` | Print the settings in effect; `--check` validates the file |
 | `./last-watch graph` | Store connection lists and match them to contacts |
 | `./last-watch bluesky` | Read who you follow on Bluesky (public API) |
 | `./last-watch digest` | Build the digest of important posts, with a suggested opener |

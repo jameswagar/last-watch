@@ -26,6 +26,7 @@ import discovery
 import graph_store as g
 import public_sources
 import refresh
+import settings
 from discovery import Blocked, Candidate
 
 API_PLATFORMS = ('bluesky', 'mastodon')
@@ -37,8 +38,7 @@ PLATFORMS = API_PLATFORMS + BROWSER_PLATFORMS + BIO_ONLY
 NAME_SEARCH = API_PLATFORMS + tuple(p for p in BROWSER_PLATFORMS if p != 'tiktok')
 BROWSER_SCRIPT = Path(__file__).resolve().parent / 'discover_browser.mjs'
 BROWSER_TIMEOUT = 90
-PACE_SECONDS = 20  # between browser lookups, plus up to 10 s of jitter
-RECHECK_DAYS = 28  # someone looked up on a network this recently waits, so the backlog drains instead of repeating
+DEFAULT = {k: settings.FIELDS[k].default for k in ('discover_cap', 'contact_window_weeks', 'discover_recheck_days')}
 LOCK_WAIT_SECONDS = 10  # how long a write waits for another writer's lock
 MAX_USERNAMES = 3  # username probes per person per network
 
@@ -95,10 +95,12 @@ def _all_rejected(graph, norm, platform):
     return bool(rows) and all(r[1] for r in rows)
 
 
-def queue(graph, review, decisions, platform, self_names=frozenset(), cap=50, today=None, window_weeks=260):
+def queue(graph, review, decisions, platform, self_names=frozenset(), cap=DEFAULT['discover_cap'], today=None,
+          window_weeks=DEFAULT['contact_window_weeks'], recheck_days=DEFAULT['discover_recheck_days']):
+    """recheck_days: someone looked up on this network that recently waits, so the backlog drains instead of repeating."""
     today = today or date.today()
     cutoff = (today - timedelta(days=window_weeks * 7)).isoformat()
-    recent = (today - timedelta(days=RECHECK_DAYS)).isoformat()
+    recent = (today - timedelta(days=recheck_days)).isoformat()
     skip = {g.norm(n) for n in self_names}
     unconnected = {p['id'] for p in connected.not_connected(graph, review, decisions, self_names)}
     looked = dict(graph.execute('SELECT contact_norm, looked_at FROM lookup WHERE platform=?', (platform,)))
@@ -262,7 +264,7 @@ def run(a, now, sleep=time.sleep, browser=call_browser, api=discover_api, rand=r
             def call(*args):
                 if pace:
                     if paced['n']:
-                        sleep(PACE_SECONDS + rand(0, 10))
+                        sleep(a.pause_seconds + rand(0, 10))  # plus up to 10 s of jitter
                     paced['n'] += 1
                 r['lookups'] += 1
                 return fn(*args)
@@ -275,7 +277,7 @@ def run(a, now, sleep=time.sleep, browser=call_browser, api=discover_api, rand=r
         else:
             search = profile = None
         try:
-            for person in queue(graph, review, decisions, platform, a.self_name, a.cap, today, a.window_weeks):
+            for person in queue(graph, review, decisions, platform, a.self_name, a.cap, today, a.window_weeks, a.recheck_days):
                 norm, info = g.norm(person['name']), {}
                 try:
                     same = _same_name_links(graph, person, platform)
@@ -317,7 +319,7 @@ def _sizes(a, src, today):
     review = json.loads((a.data / 'Review/relationship-review.json').read_text())
     dpath = a.data / 'Pilot/watch-decisions.json'
     decisions = json.loads(dpath.read_text()) if dpath.exists() else {}
-    return {p: len(queue(src, review, decisions, p, a.self_name, a.cap, today, a.window_weeks)) for p in a.platform or PLATFORMS}
+    return {p: len(queue(src, review, decisions, p, a.self_name, a.cap, today, a.window_weeks, a.recheck_days)) for p in a.platform or PLATFORMS}
 
 
 def _memory_copy(path):
@@ -344,18 +346,26 @@ def _write_report(path, report, now):
         raise
 
 
+SETTINGS = {'self_name': 'self_names', 'window_weeks': 'contact_window_weeks', 'cap': 'discover_cap',
+            'recheck_days': 'discover_recheck_days', 'pause_seconds': 'discover_pause_seconds'}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--data', type=Path, default=refresh.default_data(), help='Private Last Watch data directory (default: %(default)s)')
     ap.add_argument('--port', type=int, default=9333)
-    ap.add_argument('--cap', type=int, default=50, help='People per network per run (default: %(default)s)')
-    ap.add_argument('--window-weeks', type=int, default=260, help='First contact within this many weeks (default: %(default)s)')
-    ap.add_argument('--self-name', action='append', default=[], help='Your own name; never looked up (repeatable)')
+    ap.add_argument('--cap', type=int, help='People per network per run')
+    ap.add_argument('--window-weeks', type=int, help='First contact within this many weeks')
+    ap.add_argument('--recheck-days', type=int, help='Days before someone is looked up again on a network')
+    ap.add_argument('--pause-seconds', type=int, help='Seconds between browser lookups, plus up to 10 s of jitter')
+    ap.add_argument('--self-name', action='append', help='Your own name; never looked up (repeatable)')
     ap.add_argument('--platform', action='append', choices=PLATFORMS, help='Only these networks (repeatable; default all)')
     ap.add_argument('--dry-run', action='store_true', help='Print queue sizes per network; no network calls, no writes')
+    settings.bind(ap, SETTINGS)
     a = ap.parse_args(argv)
-    if a.cap < 1 or a.window_weeks < 1:
-        ap.error('--cap and --window-weeks must be at least 1')
+    settings.resolve(ap, a, a.data, SETTINGS)
+    if min(a.cap, a.window_weeks, a.recheck_days) < 1 or a.pause_seconds < 10:
+        ap.error('--cap, --window-weeks and --recheck-days must be at least 1, and --pause-seconds at least 10')
     now = datetime.now(timezone.utc)
     if a.dry_run:
         for p, n in _queue_sizes(a, now.date()).items():
