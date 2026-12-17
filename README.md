@@ -41,6 +41,11 @@ calendar (Google) ─┘   (ranked)            accounts    └─ Bluesky, Masto
 5. **Delivery.** One private dashboard, grouped by person, newest first, with a source-coverage list
    that says which feeds were fresh, thin, stale or failed. An optional email is sent as the last step
    of the refresh.
+   **Dismiss** on any post hides it on every device and keeps it out of highlights and the email from
+   the next run on. The **Dismissed** filter finds it again, with **Restore**. Dismissals are kept for
+   `pilot --dismiss-days` (default 30), then forgotten. They are saved by the Matching listener
+   (`/matching/dismiss`, same origin as the dashboard), so Dismiss is unavailable when Matching is down.
+   Reached out, Snooze and Not relevant are kept in the browser only.
 
 ## What you need
 
