@@ -321,6 +321,63 @@ class Pilot(unittest.TestCase):
             self.assertEqual(html.count('Reshared a post by'), 1)
             self.assertEqual(html.count('Congrats Joe!'), 1)
 
+    def profile_run(self, p, *posts, extra=()):
+        cover = [{'account': 'ada-example-1', 'id': 'ada example', 'name': 'Ada Example', 'platform': net, 'status': 'sampled'}
+                 for net in sorted({post['platform'] for post in posts})]
+        path = p / 'profiles.json'
+        path.write_text(json.dumps({'coverage': cover, 'posts': [{'actor': 'ada-example-1', **post} for post in posts]}))
+        return self.pilot_cmd(p, '--profile-data', str(path), *extra)
+
+    def test_a_linkedin_post_reread_with_different_line_breaks_stays_one_post(self):
+        # LinkedIn has no permalink here, so the collector names the post by a hash of its raw text. When LinkedIn
+        # changes how paragraphs come out, the same post arrives under a new name and an estimated, shifted date.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            self.graph(p)
+            base = 'https://www.linkedin.com/in/ada-example-1/recent-activity/all/'
+            self.profile_run(p, dict(platform='linkedin', url=base + '#lw-old', at='2026-11-15T18:35:05Z', text='Fitch says 6.3%.\nA record.\nBoth true.'))
+            self.profile_run(p, dict(platform='linkedin', url=base + '#lw-new', at='2026-11-17T16:23:59Z', text='Fitch says 6.3%.\n\nA record.\n\nBoth true.'),
+                             extra=('--dashboard', str(p / 'index.html')))
+            with sqlite3.connect(p / 'history.db') as db:
+                self.assertEqual(db.execute('SELECT url, at FROM history').fetchall(), [(base + '#lw-old', '2026-11-15T18:35:05+00:00')])
+            self.assertEqual((p / 'index.html').read_text().count('Fitch says'), 1)
+
+    def test_one_post_under_two_links_at_the_same_moment_stays_one_post(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            self.graph(p)
+            at = '2026-12-01T20:00:00Z'
+            self.profile_run(p, dict(platform='x', url='https://x.com/ada/status/1', at=at, text='Thirty years ago today.'))
+            self.profile_run(p, dict(platform='x', url='https://x.com/ada/status/2', at=at, text='Thirty  years ago\ntoday.'))
+            with sqlite3.connect(p / 'history.db') as db:
+                self.assertEqual(db.execute('SELECT url FROM history').fetchall(), [('https://x.com/ada/status/1',)])
+
+    def test_the_same_words_posted_twice_are_two_posts(self):
+        # A person posting the same thing twice is worth seeing; only a re-read of one post is collapsed.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            self.graph(p)
+            self.profile_run(p, dict(platform='x', url='https://x.com/ada/status/1', at='2026-12-01T17:00:00Z', text='Men are great hiders.'),
+                             dict(platform='x', url='https://x.com/ada/status/2', at='2026-12-01T18:00:00Z', text='Men are great hiders.'),
+                             dict(platform='linkedin', url='https://www.linkedin.com/feed/update/urn:li:activity:1/', at='2026-12-02T12:00:00Z', text='Hello'),
+                             dict(platform='linkedin', url='https://www.linkedin.com/feed/update/urn:li:activity:2/', at='2026-12-04T12:00:00Z', text='Hello'))
+            with sqlite3.connect(p / 'history.db') as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM history').fetchone()[0], 4)
+
+    def test_collapsing_keeps_the_dismissed_copy_and_says_where_the_other_went(self):
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.executescript('''CREATE TABLE history (platform TEXT, url TEXT, actor TEXT, at TEXT, text TEXT, PRIMARY KEY(platform,url));
+                CREATE TABLE post_context (platform TEXT, url TEXT, context TEXT, PRIMARY KEY(platform,url));''')
+            base = 'https://www.linkedin.com/in/ada/recent-activity/all/'
+            db.executemany('INSERT INTO history VALUES (?,?,?,?,?)', [('linkedin', base + '#lw-a', 'ada', '2026-12-01T00:00:00Z', 'Hi\nthere'),
+                                                                      ('linkedin', base + '#lw-b', 'ada', '2026-12-03T00:00:00Z', 'Hi\n\nthere'),
+                                                                      ('linkedin', base + '#lw-c', 'bob', '2026-12-03T00:00:00Z', 'Hi there')])
+            db.execute('INSERT INTO post_context VALUES (?,?,?)', ('linkedin', base + '#lw-a', '{}'))
+            moved = pilot.collapse_duplicates(db, {('linkedin', base + '#lw-b')})
+            self.assertEqual(moved, {('linkedin', base + '#lw-a'): ('linkedin', base + '#lw-b')})
+            self.assertEqual(db.execute('SELECT url FROM history ORDER BY url').fetchall(), [(base + '#lw-b',), (base + '#lw-c',)])
+            self.assertEqual(db.execute('SELECT url FROM post_context').fetchall(), [(base + '#lw-b',)])
+
     def test_each_person_block_has_one_sticky_header_with_fold_controls_per_network(self):
         def post(platform, day):
             return dict(person='ada', name='Ada Example', platform=platform, at=f'2026-12-{day:02d}T12:00:00Z',

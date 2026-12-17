@@ -225,6 +225,33 @@ def store_context(db, post):
             db.execute('DELETE FROM history WHERE platform=? AND url=?', (post['platform'], url))
 
 
+def collapse_duplicates(db, keep=frozenset()):
+    """Fold copies of one post read under two links back into one history row, and return {dropped key: kept key}.
+    A copy is the same person's same words (spacing and line breaks aside) at the same moment. LinkedIn posts without
+    a permalink are named by a hash of their raw text and dated from LinkedIn's "4w"-style ages, so for those the moment
+    is only an estimate and is ignored: a real repost of identical text would have hashed to the same name anyway.
+    Separate posts with the same words at different moments stay separate. The copy in `keep` (a dismissed one) wins,
+    otherwise the copy stored first, so a post's name, judgment and dismissal never move."""
+    groups = {}
+    for rowid, platform, url, actor, at, text in db.execute('SELECT rowid,platform,url,actor,at,text FROM history ORDER BY rowid'):
+        fallback = platform == 'linkedin' and '#lw-' in url
+        groups.setdefault((platform, actor, ' '.join(text.split()), None if fallback else at), []).append((platform, url))
+    moved = {}
+    for copies in groups.values():
+        if len(copies) < 2:
+            continue
+        kept = next((c for c in copies if c in keep), copies[0])
+        for dropped in copies:
+            if dropped == kept:
+                continue
+            db.execute('''UPDATE post_context SET url=? WHERE platform=? AND url=?
+                AND NOT EXISTS (SELECT 1 FROM post_context c WHERE c.platform=? AND c.url=?)''', (kept[1], *dropped, *kept))
+            db.execute('DELETE FROM post_context WHERE platform=? AND url=?', dropped)
+            db.execute('DELETE FROM history WHERE platform=? AND url=?', dropped)
+            moved[dropped] = kept
+    return moved
+
+
 JEV_SOURCES = frozenset(('bluesky', 'facebook', 'instagram', 'linkedin', 'x'))
 
 
@@ -533,6 +560,9 @@ def main(argv=None):
                             db.execute('UPDATE history SET text=? WHERE platform=? AND url=? AND actor=?',
                                        (post['text'], post['platform'], post['url'], post['actor']))
         with db:
+            for dropped, kept in collapse_duplicates(db, set(dismissed)).items():
+                if dropped in profile_urls:  # the kept copy is the one this run's sample just read
+                    profile_urls.add(kept)
             db.execute('DELETE FROM history WHERE at < ?', (lw.iso(now - HISTORY),))
             db.execute('DELETE FROM post_context WHERE NOT EXISTS (SELECT 1 FROM history h WHERE h.platform=post_context.platform AND h.url=post_context.url)')
         history = []
