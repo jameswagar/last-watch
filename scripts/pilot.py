@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 import digest
+import dismissals
 import fb_context
 import fb_time
 import graph_store
@@ -334,11 +335,14 @@ def dashboard(result, matched_people, fresh_history, display_zone=DEFAULT_DISPLA
         highlight = f" · <strong>Highlight: {escape(label)}</strong>" if label else ''
         suggestion = (f"<p data-suggestion hidden><strong>Suggested wording:</strong> {escape(item['opener'])}</p>"
                       if item.get('opener') else '')
-        return (f"<article data-update=\"{escape(item['id'], quote=True)}\" data-network=\"{escape(item['platform'], quote=True)}\" data-highlight=\"{int(bool(label))}\"{' data-overflow' if overflow else ''}>"
+        gone = dismissed.get((item['platform'], item['url']))
+        return (f"<article data-update=\"{escape(item['id'], quote=True)}\" data-network=\"{escape(item['platform'], quote=True)}\" data-highlight=\"{int(bool(label))}\"{' data-overflow' if overflow else ''}"
+                f" data-url=\"{escape(item['url'], quote=True)}\" data-name=\"{escape(item['name'], quote=True)}\"{f' data-dismissed={chr(34)}{escape(gone, quote=True)}{chr(34)}' if gone else ''}>"
                 f"<p>{network} · <time datetime=\"{escape(item['at'], quote=True)}\">{day}</time>{highlight}</p>"
                 f"{body}{post_context.render(item, now)}{post_link(item['url'], link_label(item))}"
                 f"{suggestion}{outreach_queue.post_controls()}</article>")
 
+    dismissed = result.get('dismissed', {})
     highlights = {(p['platform'], p['url']): p for p in result['items'] + result['catch_up']}
     posts = {}
     for p in result.get('collected_posts', []):
@@ -393,10 +397,10 @@ def dashboard(result, matched_people, fresh_history, display_zone=DEFAULT_DISPLA
     watch_html = ('<details><summary>Watchlist profile coverage</summary><p>Oldest post found is sample depth, not proof all earlier posts were checked.</p><ul>'
                   + ''.join(profiles) + '</ul></details>') if profiles else ''
     return clean_links.decorate(reading_edition.decorate(f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{outreach_queue.script_hash()}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{outreach_queue.script_hash()}'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Last Watch</title><style>:root{{color-scheme:light dark}}body{{font:16px system-ui;max-width:50rem;margin:2rem auto;padding:0 1rem;line-height:1.5}}[data-person-posts]{{border:1px solid GrayText;border-radius:.65rem;margin:1rem 0;padding:.75rem 1rem}}[data-person-posts] header{{position:sticky;top:0;z-index:2;background:Canvas;color:CanvasText;padding-block:.4rem;border-block-end:1px solid GrayText}}[data-person-posts] header h3{{margin:0}}article[data-folded]{{display:none}}[data-fold-network]::before,[data-fold-all]::before{{content:"▾ "}}[data-fold-network][aria-expanded=false]::before,[data-fold-all][aria-expanded=false]::before{{content:"▸ "}}[data-fold-network],[data-fold-all]{{margin:.15rem;border-radius:1rem;padding:.2rem .6rem}}[data-person-posts] header p{{margin:.35rem 0 .75rem}}article{{border-block-start:1px solid GrayText;padding-block:.5rem}}li{{margin:.4rem 0}}h2{{margin-top:1.6rem}}[data-network-filter]{{margin:.2rem;border-radius:1rem;padding:.3rem .65rem}}[data-network-filter][aria-pressed=true]{{font-weight:bold;outline:1px solid currentColor}}</style></head>
 <body><main><h1>Last Watch</h1><nav aria-label="Last Watch"><a href="/matching">Matching</a></nav><p>Matched contacts: <strong>{matched_people}</strong> · Latest run: {escape(result['generated_at'])}</p>
-<p><label><input id="show-handled" type="checkbox"> Show handled and snoozed</label> · <label><input id="show-suggestions" type="checkbox"> Show suggested replies</label> · {outreach_queue.TAG_TOGGLE} <small>Saved in this browser only.</small> <span id="queue-notice" role="status"></span></p>
+<p><label><input id="show-handled" type="checkbox"> Show handled and snoozed</label> · <label><input id="show-dismissed" type="checkbox"> Dismissed (<span id="dismissed-count">{sum(1 for p in ordered if (p['platform'], p['url']) in dismissed)}</span>)</label> · <label><input id="show-suggestions" type="checkbox"> Show suggested replies</label> · {outreach_queue.TAG_TOGGLE} <small>Handled and snoozed are saved in this browser only; Dismiss holds on every device for {result.get('dismiss_days', dismissals.DEFAULT_DAYS)} days.</small> <span id="queue-notice" role="status"></span></p>
 {not_connected_section(result.get('not_connected', []))}<h2>Posts</h2><p>{len(ordered)} collected posts, grouped by person. People are ordered by their newest collected post. Post dates: {escape(display_zone)}. Coverage varies by network.</p><p>{escape(recent_status)}</p>
 <div role="group" aria-label="Filter by network">{filters}</div><p><label><input id="highlights-only" type="checkbox"> Highlights only</label></p>
 <p id="no-visible-posts" hidden>No posts match these filters.</p>{''.join(blocks)}{trends_html}
@@ -434,11 +438,15 @@ def main(argv=None):
     ap.add_argument('--review', type=Path, help='Relationship review file; with --decisions, flags new contacts not connected anywhere')
     ap.add_argument('--decisions', type=Path, help='Watch decisions file (skip/mute) read with --review')
     ap.add_argument('--new-days', type=int, default=30, help='A contact counts as new this many days after first contact (default: %(default)s)')
+    ap.add_argument('--dismiss-days', type=int, default=dismissals.DEFAULT_DAYS,
+                    help='Dismissed posts stay findable this many days, then are forgotten (default: %(default)s)')
     ap.add_argument('--json', action='store_true')
     ap.add_argument('--result', type=Path, help='Atomically write the --json result to this owner-only file')
     args = ap.parse_args(argv)
     if args.window_days < 1:
         ap.error('window must be at least 1 day')
+    if args.dismiss_days < 1:
+        ap.error('--dismiss-days must be at least 1')
     global HISTORY
     HISTORY = timedelta(days=args.window_days)
     if args.dashboard:
@@ -483,6 +491,8 @@ def main(argv=None):
         db.executescript('''CREATE TABLE IF NOT EXISTS history (platform TEXT, url TEXT, actor TEXT, at TEXT, text TEXT, PRIMARY KEY(platform,url));
                             CREATE TABLE IF NOT EXISTS source (platform TEXT PRIMARY KEY, observed TEXT);
                             CREATE TABLE IF NOT EXISTS post_context (platform TEXT, url TEXT, context TEXT, PRIMARY KEY(platform,url));''')
+        dismissals.prune(db, now, args.dismiss_days)  # before the flags open their uncommitted transaction
+        dismissed = dismissals.listed(db)
         people = known_people(graph, {graph_store.norm(n) for n in args.self_name})
         flags = (flag_contacts(graph, db, args.state, lw.load(args.review), lw.load(args.decisions) if args.decisions.is_file() else {}, args.self_name, now,
                                args.display_timezone, args.new_days) if flags_wanted else ([], [], lambda: None))
@@ -541,6 +551,8 @@ def main(argv=None):
     with (closing(judge.open_cache(args.judgment_cache) if stats is not None else read_db(args.judgment_cache))
           if args.judgment_cache else nullcontext()) as cache:
         for post in reversed(history) if stats is not None else history:
+            if (post['platform'], post['url']) in dismissed:
+                continue  # never a highlight, a catch-up item or an email line; the dashboard still carries it, hidden
             older = lw.stamp(post['at']) < now - FRESH
             sampled_directly = (post['platform'],post['url']) in profile_urls
             if older or sampled_directly or coverage.get(post['platform'],{}).get('status') in USABLE:
@@ -578,7 +590,7 @@ def main(argv=None):
         for item in cards:
             item['route'] = routes.get(item['person'])
     if args.dashboard:
-        view = {**result, 'collected_posts': history, 'routes': routes}
+        view = {**result, 'collected_posts': history, 'routes': routes, 'dismissed': dismissed, 'dismiss_days': args.dismiss_days}
         page = dashboard(view, len({person for person, _ in people.values()}), fresh_history, args.display_timezone)
         repair_file = args.state.with_name('text-repairs.json')
         if repair_file.is_file():

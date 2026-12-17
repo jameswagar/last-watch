@@ -346,6 +346,64 @@ class Pilot(unittest.TestCase):
         self.assertEqual(html.count('Original post on LinkedIn'), 1)
 
 
+class Dismissed(unittest.TestCase):
+    """A dismissed post leaves highlights and the email, stays on the page hidden, and is forgotten after --dismiss-days."""
+    POST = 'https://www.facebook.com/ada/posts/123'
+
+    def run_pilot(self, p, *extra):
+        cmd = [sys.executable, str(ROOT / 'last-watch'), 'pilot', '--graph', str(p / 'graph.db'), '--state', str(p / 'history.db'),
+               '--as-of', NOW, '--dashboard', str(p / 'index.html'), '--facebook-capture', str(p / 'feed.json'), '--json', *extra]
+        r = subprocess.run(cmd, text=True, capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout), (p / 'index.html').read_text()
+
+    def setup(self, p):
+        with graph_store.connect(p / 'graph.db') as db:
+            graph_store.ingest_contacts(db, [('a', 'Ada Example')], 'test')
+            graph_store.ingest_connections(db, 'facebook', 'friend', [('Ada Example', 'https://facebook.com/ada')], NOW)
+            graph_store.crossref(db)
+        post = dict(author='Ada Example', authorLink='https://www.facebook.com/ada/', age='an hour ago', text='I started a new job today!', link=self.POST)
+        (p / 'feed.json').write_text(json.dumps({'source': 'facebook_friends_feed', 'collected_at': NOW, 'posts': [post]}))
+
+    def dismiss(self, p, when):
+        import dismissals
+        from datetime import datetime
+        with closing(sqlite3.connect(p / 'history.db')) as db:
+            dismissals.dismiss(db, 'facebook', self.POST, 'Ada Example', datetime.fromisoformat(when.replace('Z', '+00:00')))
+
+    def test_a_dismissed_post_is_no_highlight_but_stays_findable_on_the_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            self.setup(p)
+            data, html = self.run_pilot(p)
+            self.assertEqual([i['url'] for i in data['items']], [self.POST])
+            self.assertNotIn(' data-dismissed="', html)
+            self.assertIn(f'data-url="{self.POST}" data-name="Ada Example"', html)
+            self.assertIn('Dismissed (<span id="dismissed-count">0</span>)', html)
+            self.assertIn("connect-src 'self'", html)
+            self.dismiss(p, '2026-12-14T11:30:00Z')
+            data, html = self.run_pilot(p)
+            self.assertEqual((data['items'], data['catch_up']), ([], []))   # nothing for the email either
+            self.assertIn('data-dismissed="2026-12-14T11:30:00+00:00"', html)
+            self.assertIn('I started a new job today!', html)
+            self.assertIn('Dismissed (<span id="dismissed-count">1</span>)', html)
+            self.assertIn('Dismiss holds on every device for 30 days', html)
+
+    def test_a_dismissal_older_than_the_window_is_forgotten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            self.setup(p)
+            self.run_pilot(p)
+            self.dismiss(p, '2026-12-04T12:00:00Z')   # ten days before NOW
+            data, html = self.run_pilot(p, '--dismiss-days', '10')
+            self.assertEqual(data['items'], [])        # exactly ten days old: still dismissed
+            data, html = self.run_pilot(p, '--dismiss-days', '9')
+            self.assertEqual([i['url'] for i in data['items']], [self.POST])
+            self.assertNotIn(' data-dismissed="', html)
+            with closing(sqlite3.connect(p / 'history.db')) as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM dismissed').fetchone(), (0,))
+
+
 class ThinSample(unittest.TestCase):
     """A feed read far below its own recent norm is reported as thin, not fresh (review #3)."""
     def db(self, history):
