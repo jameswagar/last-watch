@@ -1,6 +1,7 @@
 """Owner-only Last Watch identity review, backed by the daily graph's overrides."""
 import argparse
 from contextlib import closing
+from datetime import datetime, timezone
 import json
 from html import escape as e
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,12 +14,15 @@ from urllib.parse import parse_qs, quote, urlsplit
 import connected
 import corrections
 import discovery
+import dismissals
 import graph_store as g
 from watchlist import account_key
 from network_names import network_name
 from refresh import take_lock, drop_lock
 
 PATH = '/matching'
+DISMISS = PATH + '/dismiss'  # called by the dashboard page on the same origin
+DISMISS_PATHS = (DISMISS, '/dismiss')  # tailscale serve strips its /matching mount, as it does for '/'
 VIEWS = ('suggested','unconnected','pending','confirm','reject','names')
 
 
@@ -200,10 +204,10 @@ def handler(graph, lock, owner, origin, self_names=frozenset()):
         def log_message(self, *_):
             pass
 
-        def respond(self, status, body='', location=None):
+        def respond(self, status, body='', location=None, kind='text/html; charset=utf-8'):
             data = body.encode()
             self.send_response(status)
-            self.send_header('Content-Type','text/html; charset=utf-8')
+            self.send_header('Content-Type',kind)
             self.send_header('Cache-Control','private, no-store')
             self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
             self.send_header('X-Content-Type-Options','nosniff')
@@ -219,14 +223,62 @@ def handler(graph, lock, owner, origin, self_names=frozenset()):
             if self.headers.get_all('Tailscale-User-Login') != [owner]:
                 self.respond(403, 'Sign in to Tailscale as the Last Watch owner.')
                 return False
-            if urlsplit(self.path).path not in (PATH, PATH+'/', '/'):
+            if urlsplit(self.path).path not in (PATH, PATH+'/', '/', *DISMISS_PATHS):
                 self.respond(404, 'Not found.')
                 return False
             return True
 
+        def answer(self, status, **body):
+            self.respond(status, json.dumps(body), kind='application/json')
+
+        def dismissed_list(self):
+            try:
+                with closing(sqlite3.connect(history.resolve().as_uri()+'?mode=ro', uri=True)) as db:
+                    rows = dismissals.listed(db)
+            except sqlite3.OperationalError:
+                rows = {} if not history.exists() else None
+            if rows is None:
+                return self.answer(503, error='Could not read dismissed posts.')
+            self.answer(200, token=token, dismissed=[list(key) for key in rows])
+
+        def dismiss(self):
+            """POST from the dashboard: dismiss or restore one post. Same owner, origin and token rules as Matching's forms."""
+            try:
+                size = int(self.headers.get('Content-Length',''))
+                if not 0 < size <= 4096:
+                    raise ValueError()
+                data = {k: v[0] for k, v in parse_qs(self.rfile.read(size).decode(), max_num_fields=6).items() if len(v) == 1}
+                if not secrets.compare_digest(data.get('token',''), token):
+                    return self.answer(403, error='Reload the page, then try again.')
+                action, platform, url = data['action'], data['platform'], data['url']
+                if action not in ('dismiss', 'restore'):
+                    raise ValueError()
+            except (ValueError, KeyError):
+                return self.answer(400, error='Invalid request.')
+            if not take_lock(lock):
+                return self.answer(409, error='A refresh is running. Try again in a few minutes.')
+            try:
+                new = not history.exists()
+                with closing(sqlite3.connect(history)) as db:
+                    if new:
+                        history.chmod(0o600)
+                    if action == 'dismiss':
+                        dismissals.dismiss(db, platform, url, data.get('name',''), datetime.now(timezone.utc))
+                    else:
+                        dismissals.restore(db, platform, url)
+            except ValueError:
+                return self.answer(400, error='Invalid request.')
+            except sqlite3.Error:
+                return self.answer(503, error='Could not save. Try again.')
+            finally:
+                drop_lock(lock)
+            self.answer(200, ok=True)
+
         def do_GET(self):
             if not self.allowed():
                 return
+            if urlsplit(self.path).path in DISMISS_PATHS:
+                return self.dismissed_list()
             q = parse_qs(urlsplit(self.path).query)
             section = q.get('view',['suggested'])[0]
             if section not in VIEWS:
@@ -242,6 +294,8 @@ def handler(graph, lock, owner, origin, self_names=frozenset()):
                 return
             if self.headers.get_all('Origin') != [origin] or self.headers.get_content_type() != 'application/x-www-form-urlencoded':
                 return self.respond(403,'Invalid form origin.')
+            if urlsplit(self.path).path in DISMISS_PATHS:
+                return self.dismiss()
             try:
                 size = int(self.headers.get('Content-Length',''))
                 if not 0 < size <= 4096:

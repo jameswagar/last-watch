@@ -275,3 +275,53 @@ class Discovery(unittest.TestCase):
                 self.assertEqual(call('POST', '/matching', headers, body)[0], 403)
                 self.assertFalse((Path(tmp) / 'Pilot/watch-decisions.json').exists())
             self.run_server(tmp, go)
+
+
+class DismissEndpoint(unittest.TestCase):
+    """The dashboard dismisses and restores posts through /matching/dismiss."""
+    URL = 'https://x.com/ada/status/1'
+
+    def test_owner_origin_token_lock_dismiss_and_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            graph, lock = Path(tmp)/'graph.db', Path(tmp)/'refresh.lock'
+            (Path(tmp)/'Pilot').mkdir()
+            with closing(g.connect(graph)):
+                pass
+            origin = 'https://private.example'
+            with ThreadingHTTPServer(('127.0.0.1',0),view.handler(graph,lock,'owner',origin)) as server:
+                t = Thread(target=server.serve_forever,daemon=True)
+                t.start()
+                try:
+                    def call(method,headers=None,body=None):
+                        with closing(HTTPConnection('127.0.0.1',server.server_port,timeout=4)) as c:
+                            c.request(method,'/matching/dismiss',headers=headers or {},body=body)
+                            r = c.getresponse()
+                            kind, text = r.getheader('Content-Type'), r.read().decode()
+                            return r.status, kind, json.loads(text) if kind == 'application/json' else text
+                    auth = {'Tailscale-User-Login':'owner'}
+                    self.assertEqual(call('GET')[0], 403)
+                    status, kind, got = call('GET', auth)
+                    self.assertEqual((status, kind, got['dismissed']), (200, 'application/json', []))   # no history database yet
+                    token = got['token']
+                    form = lambda **kw: urlencode({'token': token, 'action': 'dismiss', 'platform': 'x', 'url': self.URL, 'name': 'Ada Example', **kw})
+                    headers = {**auth, 'Content-Type': 'application/x-www-form-urlencoded'}
+                    self.assertEqual(call('POST', headers, form())[0], 403)                       # no Origin
+                    headers['Origin'] = origin
+                    self.assertEqual(call('POST', headers, form(token='wrong'))[:1], (403,))
+                    self.assertEqual(call('POST', headers, form(url='javascript:alert(1)'))[0], 400)
+                    self.assertEqual(call('POST', headers, form(action='delete'))[0], 400)
+                    self.assertTrue(view.take_lock(lock))
+                    status, _, got = call('POST', headers, form())
+                    self.assertEqual((status, got['error']), (409, 'A refresh is running. Try again in a few minutes.'))
+                    view.drop_lock(lock)
+                    self.assertEqual(call('POST', headers, form())[::2], (200, {'ok': True}))
+                    self.assertEqual(call('GET', auth)[2]['dismissed'], [['x', self.URL]])
+                    with closing(HTTPConnection('127.0.0.1', server.server_port, timeout=4)) as c:   # as tailscale serve forwards it
+                        c.request('GET', '/dismiss', headers=auth)
+                        self.assertEqual(json.loads(c.getresponse().read())['dismissed'], [['x', self.URL]])
+                    self.assertEqual(oct((Path(tmp)/'Pilot/history.sqlite3').stat().st_mode & 0o777), '0o600')
+                    self.assertEqual(call('POST', headers, form(action='restore'))[0], 200)
+                    self.assertEqual(call('GET', auth)[2]['dismissed'], [])
+                finally:
+                    server.shutdown()
+                    t.join()
