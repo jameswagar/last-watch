@@ -20,6 +20,11 @@ SCRIPT = '''(() => {
   const filters = [...document.querySelectorAll('[data-network-filter]')];
   const empty = document.getElementById('no-visible-posts');
   let network = '';
+  const showDismissed = document.getElementById('show-dismissed');
+  const dismissedCount = document.getElementById('dismissed-count');
+  let dismissToken = null;
+  const postKey = card => card.dataset.network + ' ' + card.dataset.url;
+  const dismissButtons = enabled => { for (const b of document.querySelectorAll('[data-dismiss], [data-restore]')) b.disabled = !enabled; };
   const suggestions = document.getElementById('show-suggestions');
   const suggestionKey = 'last-watch-show-suggestions-v1';
   const notice = document.getElementById('queue-notice');
@@ -44,9 +49,12 @@ SCRIPT = '''(() => {
     for (const card of cards) {
       const mark = state[card.dataset.update];
       const active = !!mark && (!mark.until || mark.until > Date.now());
-      card.hidden = (active && !show.checked) || (network !== '' && card.dataset.network !== network)
-        || (highlights.checked && card.dataset.highlight !== '1')
-        || (card.hasAttribute('data-overflow') && card.closest('[data-person-posts]').querySelector('[data-show-more]')?.getAttribute('aria-expanded') !== 'true');
+      const gone = card.hasAttribute('data-dismissed');
+      card.hidden = gone !== showDismissed.checked || (network !== '' && card.dataset.network !== network)
+        || (!gone && ((active && !show.checked) || (highlights.checked && card.dataset.highlight !== '1')
+          || (card.hasAttribute('data-overflow') && card.closest('[data-person-posts]').querySelector('[data-show-more]')?.getAttribute('aria-expanded') !== 'true')));
+      card.querySelector('[data-dismiss]').hidden = gone;
+      card.querySelector('[data-restore]').hidden = !gone;
       card.querySelector('[data-state]').textContent = active ? mark.label : '';
       card.querySelector('[data-action="undo"]').hidden = !active;
       const suggestion = card.querySelector('[data-suggestion]');
@@ -54,10 +62,12 @@ SCRIPT = '''(() => {
       const fold = card.closest('[data-person-posts]').querySelector(`[data-fold-network="${card.dataset.network}"]`);
       card.toggleAttribute('data-folded', !!fold && fold.getAttribute('aria-expanded') === 'false');
     }
+    dismissedCount.textContent = String(cards.filter(card => card.hasAttribute('data-dismissed')).length);
     for (const group of groups) group.hidden = !group.querySelector('article[data-update]:not([hidden])');
     empty.hidden = groups.some(group => !group.hidden);
   };
   show.addEventListener('change', draw);
+  showDismissed.addEventListener('change', draw);
   const syncFoldAll = group => {
     const open = [...group.querySelectorAll('[data-fold-network]')].some(b => b.getAttribute('aria-expanded') === 'true');
     const all = group.querySelector('[data-fold-all]');
@@ -109,6 +119,49 @@ SCRIPT = '''(() => {
     catch { notice.textContent = 'Could not save this action beyond the current page.'; }
     draw();
   });
+  const send = (card, action) => fetch('/matching/dismiss', {method: 'POST', credentials: 'same-origin',
+      body: new URLSearchParams({token: dismissToken, action, platform: card.dataset.network, url: card.dataset.url, name: card.dataset.name})})
+    .then(async r => {
+      if (r.ok) return;
+      let reason = 'Could not save. Try again.';
+      try { reason = (await r.json()).error || reason; } catch {}
+      throw new Error(reason);
+    }, () => { throw new Error('Could not reach Matching. Try again.'); });
+  document.addEventListener('click', e => {
+    const button = e.target.closest('[data-dismiss], [data-restore], [data-undo-dismiss]');
+    if (!button || !dismissToken) return;
+    const card = button.hasAttribute('data-undo-dismiss') ? cards.find(c => postKey(c) === button.dataset.undoDismiss) : button.closest('article[data-update]');
+    if (!card) return;
+    const dismissing = button.hasAttribute('data-dismiss');
+    button.disabled = true;
+    send(card, dismissing ? 'dismiss' : 'restore').then(() => {
+      if (dismissing) card.setAttribute('data-dismissed', new Date().toISOString());
+      else card.removeAttribute('data-dismissed');
+      notice.textContent = (dismissing ? 'Dismissed ' : 'Restored ') + card.dataset.name + "'s post. ";
+      if (dismissing) {
+        const undo = document.createElement('button');
+        undo.type = 'button';
+        undo.textContent = 'Undo';
+        undo.dataset.undoDismiss = postKey(card);
+        notice.append(undo);
+      }
+      draw();
+    }).catch(err => { notice.textContent = err.message; }).finally(() => { button.disabled = false; });
+  });
+  dismissButtons(false);
+  fetch('/matching/dismiss', {credentials: 'same-origin'})
+    .then(r => r.ok ? r.json() : Promise.reject(new Error(String(r.status))))
+    .then(data => {
+      dismissToken = data.token;
+      const keys = new Set(data.dismissed.map(([platform, url]) => platform + ' ' + url));
+      for (const card of cards) {
+        if (keys.has(postKey(card))) { if (!card.hasAttribute('data-dismissed')) card.setAttribute('data-dismissed', ''); }
+        else card.removeAttribute('data-dismissed');  // restored since the last run
+      }
+      dismissButtons(true);
+      draw();
+    })
+    .catch(() => { notice.textContent = 'Dismiss is unavailable: Matching could not be reached. Reload to try again.'; });
   draw();
 })();'''
 
@@ -159,4 +212,5 @@ def post_controls():
     return ('<p><button type="button" data-action="reached">Reached out</button> '
             '<button type="button" data-action="snooze">Snooze 24 hours</button> '
             '<button type="button" data-action="irrelevant">Not relevant</button> '
+            '<button type="button" data-dismiss>Dismiss</button> <button type="button" data-restore hidden>Restore</button> '
             '<button type="button" data-action="undo" hidden>Undo</button> <small data-state aria-live="polite"></small></p>')
