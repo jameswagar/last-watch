@@ -163,7 +163,61 @@ SCRIPT = '''(() => {
     })
     .catch(() => { notice.textContent = 'Dismiss is unavailable: Matching could not be reached. Reload to try again.'; });
   draw();
+})();
+(() => {
+  // Refresh now: the Matching listener starts its configured posts-only refresh; the page reloads when it ends cleanly.
+  const box = document.getElementById('refresh-now');
+  if (!box) return;
+  const button = box.querySelector('button');
+  const status = box.querySelector('[role=status]');
+  const POLL = 15000;
+  let token = null, watching = null, mine = false;
+  const hhmm = iso => new Date(iso).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+  const get = () => fetch('/matching/refresh', {credentials: 'same-origin'})
+    .then(r => r.ok ? r.json() : Promise.reject(new Error(String(r.status))));
+  const show = state => {
+    token = state.token || token;
+    if (!state.configured) { button.hidden = true; status.textContent = ''; return; }
+    if (state.running) {
+      watching = watching || state.since;
+      button.hidden = true;
+      const usual = state.typical_minutes ? ', usually about ' + state.typical_minutes + (state.typical_minutes === 1 ? ' minute' : ' minutes') : '';
+      status.textContent = mine ? 'Refreshing… started ' + hhmm(state.since) + usual : 'A refresh is running (started ' + hhmm(state.since) + ')';
+      setTimeout(poll, POLL);
+      return;
+    }
+    button.hidden = false;
+    button.disabled = false;
+    if (!watching) return;
+    const last = state.last;
+    const ended = last && last.finished && new Date(last.finished) >= new Date(watching);
+    watching = null; mine = false;
+    if (ended && last.ok) { location.reload(); return; }
+    if (!ended) { status.textContent = 'The refresh stopped without finishing. Its output is in Pilot/refresh-now.log.'; return; }
+    const parts = [];
+    if (last.failed.length) parts.push('failed: ' + last.failed.join(', '));
+    if (last.skipped.length) parts.push('skipped: ' + last.skipped.join(', '));
+    status.textContent = 'The refresh finished with problems' + (parts.length ? ' (' + parts.join('; ') + ')' : '') + '. This page still shows the previous run.';
+  };
+  const unreachable = () => { button.hidden = true; status.textContent = 'Refresh now is unavailable: Matching could not be reached.'; };
+  const poll = () => get().then(show).catch(() => { status.textContent = 'Lost touch with Matching; checking again shortly.'; setTimeout(poll, POLL); });
+  button.addEventListener('click', () => {
+    button.disabled = true;
+    status.textContent = '';
+    fetch('/matching/refresh', {method: 'POST', credentials: 'same-origin', body: new URLSearchParams({token})})
+      .then(r => r.json().then(body => ({r, body})))
+      .then(({r, body}) => {
+        if (r.status === 202) { mine = true; watching = body.since; return show({...body, configured: true}); }
+        if (r.status === 409) return get().then(show);
+        button.disabled = false;
+        status.textContent = body.error || 'Could not start the refresh.';
+      })
+      .catch(() => { button.disabled = false; unreachable(); });
+  });
+  get().then(show).catch(unreachable);
 })();'''
+
+REFRESH_NOW = ' <span id="refresh-now"><button type="button" hidden>Refresh now</button> <span role="status"></span></span>'
 
 
 def script_hash():

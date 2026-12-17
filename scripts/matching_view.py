@@ -10,12 +10,14 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import threading
 from urllib.parse import parse_qs, quote, urlsplit
 
 import connected
 import corrections
 import discovery
 import dismissals
+import refresh_now
 import settings
 import settings_view
 import graph_store as g
@@ -26,6 +28,9 @@ from refresh import take_lock, drop_lock
 PATH = '/matching'
 DISMISS = PATH + '/dismiss'  # called by the dashboard page on the same origin
 DISMISS_PATHS = (DISMISS, '/dismiss')  # tailscale serve strips its /matching mount, as it does for '/'
+REFRESH = PATH + '/refresh'  # the dashboard's Refresh now button
+REFRESH_PATHS = (REFRESH, '/refresh')
+ROOT = Path(__file__).resolve().parents[1]
 VIEWS = ('suggested','unconnected','pending','confirm','reject','names','settings')
 
 
@@ -201,12 +206,20 @@ def page(db, token='', section='pending', saved=False, active=frozenset(), peopl
 <nav aria-label="Matching status">{nav}</nav>{notice}{content}</main></html>'''
 
 
-def handler(graph, lock, owner, origin, self_names=frozenset()):
-    """self_names given on the command line win; otherwise they are read from Settings at each request."""
+def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=None):
+    """self_names given on the command line win; otherwise they are read from Settings at each request.
+    refresh_command, given only on the command line, is what the dashboard's Refresh now button starts."""
     token = secrets.token_urlsafe(32)
     data = graph.parent
     history = graph.parent / 'Pilot/history.sqlite3'
     decisions_path = graph.parent / 'Pilot/watch-decisions.json'
+    started = {'proc': None, 'at': None}  # the refresh this listener started, until it exits
+    starting = threading.Lock()
+
+    def refresh_state():
+        proc = started['proc']
+        return {'configured': bool(refresh_command), 'token': token,
+                **refresh_now.status(data, proc is not None and proc.poll() is None, started['at'])}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -231,7 +244,7 @@ def handler(graph, lock, owner, origin, self_names=frozenset()):
             if self.headers.get_all('Tailscale-User-Login') != [owner]:
                 self.respond(403, 'Sign in to Tailscale as the Last Watch owner.')
                 return False
-            if urlsplit(self.path).path not in (PATH, PATH+'/', '/', *DISMISS_PATHS):
+            if urlsplit(self.path).path not in (PATH, PATH+'/', '/', *DISMISS_PATHS, *REFRESH_PATHS):
                 self.respond(404, 'Not found.')
                 return False
             return True
@@ -282,11 +295,37 @@ def handler(graph, lock, owner, origin, self_names=frozenset()):
                 drop_lock(lock)
             self.answer(200, ok=True)
 
+        def refresh(self):
+            """POST from the dashboard: start the configured refresh unless one is running."""
+            try:
+                size = int(self.headers.get('Content-Length',''))
+                if not 0 < size <= 4096:
+                    raise ValueError()
+                data_ = {k: v[0] for k, v in parse_qs(self.rfile.read(size).decode(), max_num_fields=4).items() if len(v) == 1}
+            except ValueError:
+                return self.answer(400, error='Invalid request.')
+            if not secrets.compare_digest(data_.get('token',''), token):
+                return self.answer(403, error='Reload the page, then try again.')
+            if not refresh_command:
+                return self.answer(404, error='Refresh now is not set up on this listener.')
+            with starting:
+                if refresh_state()['running']:
+                    return self.answer(409, error='A refresh is already running.')
+                try:
+                    proc = refresh_now.start(refresh_command, data, ROOT)
+                except OSError as exc:
+                    return self.answer(503, error=f'Could not start the refresh: {exc.strerror or exc}')
+                started.update(proc=proc, at=datetime.now(timezone.utc).isoformat(timespec='seconds'))
+                threading.Thread(target=proc.wait, daemon=True).start()  # reap it when it exits
+                self.answer(202, **{k: v for k, v in refresh_state().items() if k != 'token'})
+
         def do_GET(self):
             if not self.allowed():
                 return
             if urlsplit(self.path).path in DISMISS_PATHS:
                 return self.dismissed_list()
+            if urlsplit(self.path).path in REFRESH_PATHS:
+                return self.answer(200, **refresh_state())
             q = parse_qs(urlsplit(self.path).query)
             section = q.get('view',['suggested'])[0]
             if section not in VIEWS:
@@ -363,6 +402,8 @@ def handler(graph, lock, owner, origin, self_names=frozenset()):
                 return self.respond(403,'Invalid form origin.')
             if urlsplit(self.path).path in DISMISS_PATHS:
                 return self.dismiss()
+            if urlsplit(self.path).path in REFRESH_PATHS:
+                return self.refresh()
             try:
                 size = int(self.headers.get('Content-Length',''))
                 if not 0 < size <= 65536:
@@ -422,11 +463,12 @@ def main():
     p.add_argument('--origin', required=True)
     p.add_argument('--port', type=int, default=9169)
     p.add_argument('--self-name', action='append', default=[], help='your own name; never listed as not connected (repeatable)')
+    p.add_argument('--refresh-command', help="command the dashboard's Refresh now button starts, e.g. a posts-only refresh; no button without it")
     a = p.parse_args()
     graph = a.data/'graph.db'
     with closing(g.connect(graph)):
         pass
-    with ThreadingHTTPServer(('127.0.0.1',a.port),handler(graph,a.data/'Pilot/refresh.lock',a.owner,a.origin,frozenset(a.self_name))) as server:  # empty: from Settings
+    with ThreadingHTTPServer(('127.0.0.1',a.port),handler(graph,a.data/'Pilot/refresh.lock',a.owner,a.origin,frozenset(a.self_name),a.refresh_command)) as server:  # empty: from Settings
         print(f'Matching on {server.server_address}',flush=True)
         server.serve_forever()
 

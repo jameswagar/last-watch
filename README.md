@@ -46,6 +46,14 @@ calendar (Google) ─┘   (ranked)            accounts    └─ Bluesky, Masto
    `pilot --dismiss-days` (default 30), then forgotten. They are saved by the Matching listener
    (`/matching/dismiss`, same origin as the dashboard), so Dismiss is unavailable when Matching is down.
    Reached out, Snooze and Not relevant are kept in the browser only.
+   **Refresh now**, beside "Latest run", starts a refresh on demand and reloads the page when it ends
+   cleanly; a failed run names its failed or skipped steps and leaves the page as it was. Only one
+   refresh runs at a time, so while any is running (the daily one included) the page says so instead.
+   The button appears only when the Matching listener is started with `--refresh-command`, the
+   command it runs, for example a posts-only refresh with no email:
+   `--refresh-command "python3 scripts/refresh.py --data <data-dir> --launch-browser --skip-connections --no-send-email"`.
+   The command comes only from that flag, never from the page or Settings. Its output goes to
+   `Pilot/refresh-now.log`; it runs in its own session, so restarting Matching does not stop it.
 
 ## What you need
 

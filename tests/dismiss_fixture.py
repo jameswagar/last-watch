@@ -1,6 +1,6 @@
 """Serve a test dashboard's Matching listener for test_dismiss_browser.mjs. Made-up data only.
 
-usage: dismiss_fixture.py DATA_DIR ORIGIN -> writes DATA_DIR/index.html, prints the listener port, serves until killed."""
+usage: dismiss_fixture.py DATA_DIR ORIGIN [REFRESH_COMMAND] -> writes DATA_DIR/index.html, prints the listener port, serves until killed."""
 import json, subprocess, sys
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -25,6 +25,7 @@ post = lambda who, n, text: dict(author=who.title() + ' Example', authorLink=f'h
 subprocess.run([sys.executable, str(ROOT / 'last-watch'), 'pilot', '--graph', str(data / 'graph.db'), '--state', str(data / 'Pilot/history.sqlite3'),
                 '--as-of', NOW, '--dashboard', str(data / 'index.html'), '--facebook-capture', str(data / 'feed.json')],
                check=True, capture_output=True)
-with ThreadingHTTPServer(('127.0.0.1', 0), matching_view.handler(data / 'graph.db', data / 'Pilot/refresh.lock', 'owner', origin)) as server:
+with ThreadingHTTPServer(('127.0.0.1', 0), matching_view.handler(data / 'graph.db', data / 'Pilot/refresh.lock', 'owner', origin,
+                                                                    refresh_command=sys.argv[3] if len(sys.argv) > 3 else None)) as server:
     print(server.server_port, flush=True)
     server.serve_forever()

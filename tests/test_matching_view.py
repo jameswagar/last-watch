@@ -327,6 +327,75 @@ class DismissEndpoint(unittest.TestCase):
                     t.join()
 
 
+class RefreshNow(unittest.TestCase):
+    """The dashboard's Refresh now button asks the listener to start its configured command."""
+    def serve(self, tmp, command=None):
+        data = Path(tmp)
+        (data/'Pilot').mkdir(exist_ok=True)
+        with closing(g.connect(data/'graph.db')):
+            pass
+        server = ThreadingHTTPServer(('127.0.0.1',0),view.handler(data/'graph.db',data/'Pilot/refresh.lock','owner','https://private.example',
+                                                                   refresh_command=command))
+        Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        def call(method, token=None, origin='https://private.example', path='/matching/refresh'):
+            headers = {'Tailscale-User-Login':'owner'}
+            body = None
+            if method == 'POST':
+                headers.update({'Origin': origin, 'Content-Type': 'application/x-www-form-urlencoded'})
+                body = urlencode({'token': token or ''})
+            with closing(HTTPConnection('127.0.0.1',server.server_port,timeout=4)) as c:
+                c.request(method,path,headers=headers,body=body)
+                r = c.getresponse()
+                text = r.read().decode()
+                return r.status, json.loads(text) if r.getheader('Content-Type') == 'application/json' else text
+        return call
+
+    def test_without_a_command_there_is_nothing_to_press(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            call = self.serve(tmp)
+            status, got = call('GET')
+            self.assertEqual((status, got['configured'], got['running']), (200, False, False))
+            self.assertEqual(call('POST', got['token'])[0], 404)
+
+    def test_one_press_starts_one_refresh_and_a_running_one_refuses_another(self):
+        import sys, time
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp)/'marker'
+            code = f"import pathlib, time; pathlib.Path({str(marker)!r}).write_text('ran'); time.sleep(3)"
+            call = self.serve(tmp, f'{sys.executable} -c "{code}"')
+            status, got = call('GET')
+            self.assertEqual((status, got['configured'], got['running'], got['last']), (200, True, False, None))
+            token = got['token']
+            self.assertEqual(call('POST', 'wrong')[0], 403)
+            self.assertEqual(call('POST', token, origin='https://elsewhere.example')[0], 403)
+            self.assertFalse(marker.exists())
+            status, got = call('POST', token, path='/refresh')            # as tailscale serve forwards it
+            self.assertEqual((status, got['running']), (202, True))
+            for _ in range(50):
+                if marker.exists():
+                    break
+                time.sleep(.1)
+            self.assertEqual(marker.read_text(), 'ran')
+            status, got = call('POST', token)
+            self.assertEqual((status, got['error']), (409, 'A refresh is already running.'))
+            state = call('GET')[1]
+            self.assertTrue(state['running'])
+            self.assertIsNotNone(state['since'])
+
+    def test_a_refresh_holding_the_lock_refuses_a_press(self):
+        import sys
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp)/'marker'
+            call = self.serve(tmp, f'{sys.executable} -c "open({str(marker)!r}, \'w\')"')
+            self.assertTrue(view.take_lock(Path(tmp)/'Pilot/refresh.lock'))
+            state = call('GET')[1]
+            self.assertTrue(state['running'])
+            self.assertEqual(call('POST', state['token'])[0], 409)
+            self.assertFalse(marker.exists())
+
+
 class SettingsTab(unittest.TestCase):
     """Matching → Settings: form, review, save, undo, races and escaping, under Matching's owner/origin/token rules."""
     def test_review_save_undo_and_refusals(self):

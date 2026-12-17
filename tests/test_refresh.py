@@ -91,6 +91,24 @@ class Plan(unittest.TestCase):
             pilot = self.dry_run(d, '--port', '1', '--window-days', '10')['pilot']
             self.assertEqual(pilot[pilot.index('--window-days') + 1], '10')
 
+    def test_no_send_email_beats_settings(self):
+        import settings
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as d, tempfile.NamedTemporaryFile() as beeper:
+            settings.save(Path(d), {'self_names': ['Sam Owner'], 'beeper_index': beeper.name, 'send_email': True,
+                                    'email_to': 'sam@example.org', 'dashboard_url': 'https://dash.example/'},
+                          datetime(2026, 12, 17, tzinfo=timezone.utc))
+            self.assertIn('email', self.dry_run(d, '--port', '1'))
+            self.assertNotIn('email', self.dry_run(d, '--port', '1', '--no-send-email'))
+
+    def test_report_records_when_the_run_finished(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'Pilot').mkdir()
+            with redirect_stdout(io.StringIO()):
+                refresh.run(Args(data=Path(d), port=1), [], [], True, '2026-12-17T16:00:00+00:00')
+            report = json.loads((Path(d) / 'Pilot/refresh-report.json').read_text())
+            self.assertGreaterEqual(report['finished'], report['started'])
+
     def test_an_invalid_settings_file_stops_the_refresh(self):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / 'Settings').mkdir()

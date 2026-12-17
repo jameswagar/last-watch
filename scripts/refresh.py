@@ -265,6 +265,7 @@ def main(argv=None):
     ap.add_argument('--skip-connections', action='store_true', help='Keep the stored LinkedIn/X connection snapshots')
     ap.add_argument('--display-timezone')
     ap.add_argument('--send-email', action='store_true', help='Email the digest of this run after the dashboard is rebuilt')
+    ap.add_argument('--no-send-email', dest='send_email', action='store_false', help='Send no email, even when Settings has it on')
     ap.add_argument('--email-to', help='Address the digest is sent to (required with --send-email)')
     ap.add_argument('--dashboard-url', help='Dashboard link printed at the top of the email (required with --send-email)')
     ap.add_argument('--new-days', type=int, help='A contact counts as new this many days after first contact')
@@ -320,6 +321,7 @@ def run(a, steps, gaps, up, started):
     for g in gaps:
         print(f'SKIP {g}: open the Last Watch browser (port {a.port}) and sign in', flush=True)
     report['ok'] = all(passed(s) for s in report['steps']) and not gaps
+    report['finished'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
     with tempfile.NamedTemporaryFile('w', dir=a.data / 'Pilot', delete=False) as f:
         json.dump(report, f, indent=2)
     os.chmod(f.name, 0o600)
