@@ -13,7 +13,7 @@ export async function withFixture(htmlPath, run) {
   return withPage(pathToFileURL(htmlPath).href, run);
 }
 
-// Open any URL (e.g. a local test server) the same way; run(ev) gets an evaluator that awaits promises.
+// Open any URL (e.g. a local test server) the same way; run(ev, port) gets an evaluator that awaits promises and the debug port.
 export async function withPage(fixture, run) {
   const root = await mkdtemp(join(process.env.HERMES_SCRATCH || join(homedir(), '.hermes/cache/scratch'), 'lw-fixture-'));
   const chrome = spawn(process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -32,7 +32,7 @@ export async function withPage(fixture, run) {
     const tab = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(t => t.url === fixture));
     ws = new WebSocket(tab.webSocketDebuggerUrl); await once(ws, 'open');
     await until(() => ev(`location.href === ${JSON.stringify(fixture)} && document.readyState === 'complete'`));  // not the initial about:blank
-    await run(ev);
+    await run(ev, port);
   } finally {
     ws?.close(); chrome.kill(); await exited; await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
   }

@@ -34,7 +34,14 @@ class Plan(unittest.TestCase):
         self.assertLess(names.index('connections x'), names.index('crossref'))
         self.assertLess(names.index('crossref'), names.index('watchlist'))
         self.assertLess(names.index('watchlist'), names.index('pilot'))
-        self.assertEqual(names[-1], 'pilot')
+        self.assertEqual(names[-2:], ['pilot', 'clear caches'])
+
+    def test_the_browser_caches_are_emptied_last_when_the_browser_is_open(self):
+        steps = refresh.plan(Args(send_email=True), browser_up=True)
+        self.assertEqual(steps[-1].name, 'clear caches')
+        self.assertTrue(steps[-1].needs_browser)
+        self.assertEqual(steps[-1].argv[-2:], ['--port', '9333'])
+        self.assertNotIn('clear caches', self.names(refresh.plan(Args(), browser_up=False)))
 
     def test_without_the_browser_only_public_steps_are_planned_and_gaps_are_declared(self):
         steps = refresh.plan(Args(), browser_up=False)
@@ -49,8 +56,8 @@ class Plan(unittest.TestCase):
     def test_the_email_is_sent_last_from_this_runs_pilot_result(self):
         steps = refresh.plan(Args(send_email=True), browser_up=True, started='2026-12-16T15:00:00+00:00')
         names = self.names(steps)
-        self.assertEqual(names[-2:], ['pilot', 'email'])
-        pilot, email = steps[-2:]
+        self.assertEqual(names[-3:], ['pilot', 'email', 'clear caches'])
+        pilot, email = steps[-3:-1]
         result = pilot.argv[pilot.argv.index('--result') + 1]
         self.assertEqual(email.argv[email.argv.index('--result') + 1], result)
         self.assertEqual(email.argv[email.argv.index('--since') + 1], '2026-12-16T15:00:00+00:00')

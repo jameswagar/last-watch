@@ -8,6 +8,7 @@ Runbook (a person could do each step by hand):
   4. watchlist    sample each watched person's profile on every network, keeping the last N days
   5. pilot        collect the feeds, rebuild the dashboard for the last N days
   6. email        (--send-email) mail the digest of the result pilot just wrote; refuses an older result
+  7. clear caches empty the Last Watch browser's website caches (sites refill them; sign-ins and cookies stay)
 
 A step that cannot run (browser closed, signed out, collector failed) is recorded and reported; it never
 silently becomes "nothing happened". A partial or shrunken connection snapshot never replaces a good one.
@@ -181,6 +182,8 @@ def plan(a, browser_up, started=None):
     if getattr(a, 'send_email', False):
         steps.append(Step('email', [sys.executable, str(ROOT / 'daily_email.py'), '--result', result, '--since', started,
                                     '--to', a.email_to, '--dashboard', a.dashboard_url], False, 120))
+    if browser_up:
+        steps.append(Step('clear caches', ['node', str(ROOT / 'clear_caches.mjs'), '--port', str(a.port)], True, 120))
     return steps
 
 
