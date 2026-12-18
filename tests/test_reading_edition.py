@@ -12,7 +12,7 @@ class ReadingEdition(unittest.TestCase):
         html = pilot.dashboard(dict(generated_at='2026-12-14T12:00:00Z', collected_posts=[row], items=[],
                                     catch_up=[], coverage={}, trending_status='No news.'), 1, [])
         self.assertIn('href="?edition=paper"', html)
-        self.assertIn('href="?"', html)
+        self.assertIn('href="?edition=classic"', html)
         self.assertEqual(html.count('A dispatch from Ada.'), 1)
         self.assertEqual(html.count('data-update="'), 1)
         self.assertNotIn('<body class="paper-edition">', html)

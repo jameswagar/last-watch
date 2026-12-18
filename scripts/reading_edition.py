@@ -35,14 +35,21 @@ body.paper-edition{--paper:#f8f4ea;--ink:#28231f;--accent:#853c2e;--rule:#c7bcad
 '''
 
 SCRIPT = '''(() => {
-  const paper = new URLSearchParams(location.search).get('edition') === 'paper';
+  // An address that names an edition wins and is remembered; the plain address opens the edition picked last.
+  const key = 'last-watch-edition-v1';
+  let edition = new URLSearchParams(location.search).get('edition');
+  try {
+    if (edition) localStorage.setItem(key, edition);
+    else edition = localStorage.getItem(key);
+  } catch {}
+  const paper = edition === 'paper';
   document.body.classList.toggle('paper-edition', paper);
   document.querySelector('.paper-masthead').hidden = !paper;
   document.querySelector(paper ? '[data-edition=paper]' : '[data-edition=classic]').setAttribute('aria-current', 'page');
   if (paper) document.title = 'Last Watch — Newspaper';
 })();'''
 
-NAV = '''<nav class="edition-nav" aria-label="Last Watch editions"><a data-edition="classic" href="?">Classic</a><a data-edition="paper" href="?edition=paper">Newspaper</a></nav>
+NAV = '''<nav class="edition-nav" aria-label="Last Watch editions"><a data-edition="classic" href="?edition=classic">Classic</a><a data-edition="paper" href="?edition=paper">Newspaper</a></nav>
 <header class="paper-masthead" hidden><div class="paper-kicker">Private edition</div><h1>Last Watch</h1><p>Dispatches from people you know</p></header>'''
 
 
