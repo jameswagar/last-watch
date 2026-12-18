@@ -263,6 +263,46 @@ class Pilot(unittest.TestCase):
         self.assertNotIn('javascript:', html)
         self.assertIn('Evil', html)                                          # name still shown as text
 
+    ARTICLE = {'kind': None, 'shared': None, 'companies': [], 'people': [], 'photos': [], 'videos': 0,
+               'article': {'title': 'Example Fund <raises> $10M', 'site': 'example.com', 'url': 'https://www.example.com/news/story?utm_source=linkedin&id=7'}}
+
+    def test_an_article_card_shows_its_title_and_a_link_named_for_where_it_goes(self):
+        article = self.linkedin_html(self.ARTICLE).split('<article')[1].split('</article>')[0]
+        self.assertIn('Shared an article: <strong>Example Fund &lt;raises&gt; $10M</strong>', article)
+        self.assertIn('href="https://www.example.com/news/story?id=7"', article)                     # trackers removed
+        self.assertIn('>example.com</a>', article)                                                   # labelled with its own host
+        self.assertLess(article.index('My own words'), article.index('Shared an article'))
+
+    def test_an_article_link_is_offered_only_for_https_and_labelled_by_its_real_host(self):
+        for url in ('http://example.com/a', 'javascript:alert(1)', '', 'https://user:pw@example.com/a'):
+            html = self.linkedin_html({**self.ARTICLE, 'article': {**self.ARTICLE['article'], 'url': url}})
+            article = html.split('<article')[1].split('</article>')[0]
+            self.assertIn('Shared an article: <strong>', article)
+            self.assertNotIn('example.com/a', article)
+            self.assertNotIn('javascript:', article)
+        spoof = {**self.ARTICLE, 'article': {**self.ARTICLE['article'], 'site': 'bank.example', 'url': 'https://evil.example/x'}}
+        article = self.linkedin_html(spoof).split('<article')[1].split('</article>')[0]
+        self.assertIn('>evil.example</a>', article)                                                  # never the captured site name
+
+    def test_the_judge_reads_the_article_title_with_the_post(self):
+        post = dict(platform='linkedin', person='Ada', url='https://www.linkedin.com/in/ada/recent-activity/all/#lw-a', at=NOW,
+                    text='So proud of her!', context=self.ARTICLE)
+        self.assertEqual(pilot.judged_text(post), 'So proud of her!\n\nShared article: Example Fund <raises> $10M')
+        self.assertEqual(pilot.judged_text({**post, 'context': None}), 'So proud of her!')
+        self.assertEqual(pilot.judged_text({**post, 'context': {**self.ARTICLE, 'article': None}}), 'So proud of her!')
+
+    def test_read_checks_are_listed_on_the_dashboard_and_on_the_profile_line(self):
+        profiles = [{'name': 'Ada Example', 'platform': 'linkedin', 'status': 'sampled', 'checked_at': '2026-12-16T15:00:00+00:00',
+                     'warnings': ['1 post with a line repeated twice in a row']},
+                    {'name': 'Bo Example', 'platform': 'x', 'status': 'sampled', 'checked_at': '2026-12-16T15:00:00+00:00'}]
+        result = dict(generated_at=NOW, items=[], catch_up=[], coverage={}, trending_status='No news.', collected_posts=[], profiles=profiles)
+        html = pilot.dashboard(result, 1, [])
+        self.assertIn('<h2>Read checks</h2>', html)
+        self.assertIn('Ada Example · LinkedIn, read 2026-12-16: 1 post with a line repeated twice in a row', html)
+        self.assertLess(html.index('<h2>Read checks</h2>'), html.index('<h2>Source coverage</h2>'))
+        self.assertEqual(pilot.read_check_lines(result), ['Ada Example · LinkedIn, read 2026-12-16: 1 post with a line repeated twice in a row'])
+        self.assertNotIn('<h2>Read checks</h2>', pilot.dashboard({**result, 'profiles': profiles[1:]}, 1, []))
+
     def test_note_context_is_shown_as_escaped_plain_text_for_any_network(self):
         post = dict(person='ada', name='Ada Example', platform='facebook', at='2026-12-10T12:00:00Z', text='Words.',
                     url='https://www.facebook.com/ada/posts/1', context={'kind': None, 'shared': None, 'companies': [], 'people': [], 'photos': [],

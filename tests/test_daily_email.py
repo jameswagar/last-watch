@@ -63,6 +63,17 @@ class Message(unittest.TestCase):
         self.assertIn('- Bob: work (LinkedIn)\n', text)
 
 
+class ReadChecks(unittest.TestCase):
+    def test_read_checks_are_listed_after_coverage(self):
+        warned = [{**RESULT['profiles'][0], 'warnings': ['no posts read, though the last read found some']}]
+        text = daily_email.message({**RESULT, 'profiles': warned}, DASH)
+        self.assertIn('\nRead checks\n- Ada · LinkedIn, read 2026-12-16: no posts read, though the last read found some\n', text)
+        self.assertGreater(text.index('Read checks'), text.index('- X: collector not run'))
+
+    def test_no_section_without_warnings(self):
+        self.assertNotIn('Read checks', daily_email.message(RESULT, DASH))
+
+
 class NewContacts(unittest.TestCase):
     def test_email_lists_newly_flagged(self):
         text = daily_email.message({**RESULT, 'newly_flagged': ['Jane Doe', 'Sam Lee']}, DASH)

@@ -134,3 +134,34 @@ class BrowserSamples(unittest.TestCase):
         self.assertEqual(posts[0]['context']['people'], [{'name': '@bo_tag', 'url': 'https://www.instagram.com/bo_tag/'}])
         raw['posts'][0]['tagged'] = ['adaexample']
         self.assertNotIn('context', watchlist.browser_sample(target, raw)[1][0])
+
+
+class ReadChecks(unittest.TestCase):
+    TARGET = {'id': 'a', 'name': 'Ada Example', 'platform': 'linkedin', 'account': 'ada-example-1'}
+
+    def post(self, text):
+        return {'platform': 'linkedin', 'actor': 'ada-example-1', 'url': 'https://www.linkedin.com/in/ada-example-1/recent-activity/all/#lw-a',
+                'text': text, 'at': '2026-12-01T12:00:00+00:00'}
+
+    def covered(self, posts, status='sampled'):
+        return {**self.TARGET, 'status': status, 'oldest_seen': min((p['at'] for p in posts), default=None), 'posts': len(posts)}
+
+    def test_a_long_line_repeated_twice_in_a_row_is_flagged(self):
+        posts = [self.post('Worth a read.\n\nExample Fund raises $10M today\nExample Fund raises $10M today\n\nexample.com'), self.post('Fine.')]
+        self.assertEqual(watchlist.read_checks(self.covered(posts), posts, None), ['1 post with a line repeated twice in a row'])
+        posts.append(posts[0])
+        self.assertEqual(watchlist.read_checks(self.covered(posts), posts, None), ['2 posts with a line repeated twice in a row'])
+
+    def test_short_or_separated_repeats_are_what_people_write(self):
+        posts = [self.post('lol\nlol'), self.post('Example Fund raises $10M today\n\nExample Fund raises $10M today')]
+        self.assertEqual(watchlist.read_checks(self.covered(posts), posts, None), [])
+
+    def test_nothing_read_from_a_profile_that_had_posts_is_flagged(self):
+        empty = self.covered([], 'no-posts-in-window')
+        before = {**self.TARGET, 'status': 'sampled', 'oldest_seen': '2026-11-01T12:00:00+00:00'}
+        self.assertEqual(watchlist.read_checks(empty, [], before), ['no posts read, though the last read found some'])
+        self.assertEqual(watchlist.read_checks(empty, [], None), [])                                     # first read
+        self.assertEqual(watchlist.read_checks(empty, [], {**before, 'oldest_seen': None}), [])          # never had any
+        old_only = {**empty, 'oldest_seen': '2026-09-01T12:00:00+00:00'}                                  # read, just nothing recent
+        self.assertEqual(watchlist.read_checks(old_only, [], before), [])
+        self.assertEqual(watchlist.read_checks({**empty, 'status': 'login_required'}, [], before), [])     # already reported as a failure

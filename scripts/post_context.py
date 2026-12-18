@@ -3,11 +3,13 @@ people, and photos. Text stays first; this only restores what flat text loses.
 
 Collectors own what to capture (a per-network, in-page extractor); this module owns how it is shown, so a new
 network needs no rendering changes. Everything is escaped, and a link is offered only when it points at a host
-that belongs to the post's own network, so captured data can never become an arbitrary outbound link.
+that belongs to the post's own network, so captured data can never become a disguised outbound link. The one
+exception is a shared article's own address: https only, trackers removed, and always labelled with its real host.
 """
 from html import escape
 from urllib.parse import urlsplit
 
+import clean_links
 import last_watch as lw
 
 HOSTS = {
@@ -68,6 +70,17 @@ def _shared(platform, shared, kind):
     return f'<blockquote><p>{heading}</p>{body}{link}</blockquote>'
 
 
+def _article(article):
+    title = escape(article.get('title') or 'an article')
+    url = article.get('url')
+    link = ''
+    if isinstance(url, str) and lw.valid_web(url):
+        href = clean_links.clean(url)
+        host = urlsplit(href).hostname.lower().removeprefix('www.')
+        link = f'<p><a href="{escape(href, quote=True)}" target="_blank" rel="noopener noreferrer">{escape(host)}</a></p>'
+    return f'<blockquote><p>Shared an article: <strong>{title}</strong></p>{link}</blockquote>'
+
+
 def _names(platform, rows):
     return ' · '.join(_link(platform, r.get('url'), r['name']) for r in rows if r.get('name'))
 
@@ -100,6 +113,8 @@ def render(post, now):
         out.append(f'<p>{escape(context["note"])}</p>')
     if context.get('shared'):
         out.append(_shared(platform, context['shared'], context.get('kind')))
+    if context.get('article'):
+        out.append(_article(context['article']))
     if context.get('companies'):
         out.append(f'<p>Companies: {_names(platform, context["companies"])}</p>')
     people = [p for p in context.get('people', []) if p.get('name')]

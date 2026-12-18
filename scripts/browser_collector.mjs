@@ -156,7 +156,8 @@ try {
       if (await evalJS(`/\\/(login|uas\\/login|authwall|checkpoint)/.test(location.pathname) ? 'gate' : ''`)) return { state: 'login_required' };
       await until(() => evalJS(`!!document.querySelector('[role="listitem"]') || /Nothing to see for now/.test(document.body.innerText)`), 15000).catch(() => {});
       // LinkedIn exposes no permalinks for most posts. Keep the post's own share link when it has one; otherwise
-      // fall back to the person's activity page plus a content fragment so two posts never share one URL.
+      // fall back to the person's activity page plus a content fragment so two posts never share one URL. The fragment
+      // hashes id_text (the text as read with any article card) so moving cards out of the text kept every saved id.
       const harvest = `(() => { const lib = ${LINKEDIN_POST}; return Array.from(document.querySelectorAll('[role="listitem"]')).map(item => lib.extract(item)).filter(Boolean); })()`;
       const expand = `(${LINKEDIN_POST}).expandMore(document)`;
       const seen = new Map(); let idle = 0;
@@ -170,7 +171,7 @@ try {
       const base = `https://www.linkedin.com/in/${slug}/recent-activity/all/`;
       const posts = [...seen.values()].map((p, i) => ({ id: p.link || `${target.account}-${i}`, actor: target.account, age: p.age, text: tidy(p.text),
         context: p.context && { ...p.context, shared: p.context.shared && { ...p.context.shared, text: tidy(p.context.shared.text) } },
-        url: p.link || `${base}#lw-${[...p.text.slice(0, 80)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(36)}` }));
+        url: p.link || `${base}#lw-${[...(p.id_text ?? p.text).slice(0, 80)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(36)}` }));
       // LinkedIn says so outright when a person has posted nothing; that is a readable, empty profile, not a failure.
       const empty = !posts.length && await evalJS(`/Nothing to see for now/.test(document.body.innerText)`);
       return { state: posts.length || empty ? 'ok' : 'no_readable_posts', actor: target.account, posts };

@@ -51,8 +51,27 @@ await withFixture(join(here, 'fixtures/linkedin_posts.html'), async ev => {
 
   assert.equal(await run('repost'), null);                          // someone else's words are not collected
 
-  // An article title LinkedIn also writes for screen readers is read once, and the page is left as it was.
-  assert.equal((await run('article')).text, 'Worth a read.\n\nExample Fund raises $10M\n\nexample.com');
-  assert.equal(await ev(`document.querySelector('#article .sr').style.display`), '');
-  console.log('LinkedIn post extractor verified in Chrome: reshare, plain, photo, repost, and article fixtures.');
+  // An article preview becomes a card: its title (read once, though LinkedIn also writes it for screen readers),
+  // site and real address leave the post's text, which keeps the person's own words and their inline link.
+  const article = await run('article');
+  assert.equal(article.text, 'Worth a read. https://lnkd.in/gAbC');
+  assert.deepEqual(article.context.article, { title: 'Example Fund raises $10M', site: 'example.com', url: 'https://example.com/news/story?utm_source=linkedin' });
+  assert.equal(article.context.kind, null);
+  assert.deepEqual(article.context.photos, []);                    // the card's small picture is not a photo
+  // The fallback id is still built from the text as it read with the card, so saved posts keep their ids.
+  assert.equal(article.id_text, 'Worth a read. https://lnkd.in/gAbC\n\nExample Fund raises $10M\n\nexample.com');
+  assert.equal(await ev(`[...document.querySelectorAll('#article *')].filter(e => e.style.display).length`), 0);  // page left as it was
+
+  // With no words of its own the post is kept, its text is the title, and a non-https address gets no link.
+  const only = await run('article-only');
+  assert.equal(only.text, 'Annual report');
+  assert.deepEqual(only.context.article, { title: 'Annual report', site: 'example.org', url: '' });
+  assert.equal(only.id_text, 'Annual report\n\nexample.org');
+
+  for (const id of ['plain', 'photo', 'reshare']) {                 // posts without a card: id text is the text
+    const p = await run(id);
+    assert.equal(p.id_text, p.text);
+    assert.equal(p.context?.article ?? null, null);
+  }
+  console.log('LinkedIn post extractor verified in Chrome: reshare, plain, photo, repost, article, and article-only fixtures.');
 });

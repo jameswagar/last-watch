@@ -229,8 +229,12 @@ them; the daily refresh passes both.
 - **Coverage is a sample, not a census.** Feeds are bounded scrolls and profiles show their latest
   posts. A source that reads less than half its usual number of posts is marked **thin sample**.
   Older highlights stay on the dashboard for 120 days.
-- **Post context.** Reshares, quotes, tagged people and photos are kept beside the post text and shown
-  under it. In-page extractors live in `scripts/*_post.js` and are tested against synthetic pages.
+- **Read checks.** A profile read that looks wrong (a long line repeated twice in a row, or nothing read
+  from a profile that had posts last time) is listed under **Read checks** on the dashboard and in the
+  email until that profile is read again. Nothing is changed or dropped because of it.
+- **Post context.** Reshares, quotes, tagged people, photos and LinkedIn article previews are kept beside
+  the post text and shown under it. An article preview shows its title and a link to the article, labelled
+  with the site it goes to. In-page extractors live in `scripts/*_post.js` and are tested against synthetic pages.
 - **Times.** Dashboard dates use Pacific time by default (`--display-timezone` to change); stored
   times are UTC.
 - **Config-driven mode.** `last_watch.py run --config` reads Beeper (Desktop API or CLI), an mbox mail

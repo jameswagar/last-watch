@@ -85,6 +85,26 @@ def summarize(target, posts, checked, fallback='not-readable'):
             'oldest_seen': min((p['at'] for p in posts), default=None), 'posts': len(posts)}
 
 
+REPEAT_MIN = 20  # a shorter line twice in a row ("lol") is something people write
+
+
+def read_checks(covered, posts, previous):
+    """Plain-language warnings that one profile read may be wrong. A warning changes and drops nothing; it is shown
+    on the dashboard and in the email until the next read of that profile.
+
+    `covered` is this read's coverage row, `posts` its posts, `previous` the profile's row from the last read (or None)."""
+    warnings = []
+    def repeats(text):
+        lines = [x.strip() for x in text.split('\n')]
+        return any(a == b and len(a) >= REPEAT_MIN for a, b in zip(lines, lines[1:]))
+    n = sum(1 for p in posts if repeats(p['text']))
+    if n:
+        warnings.append(f"{n} post{'' if n == 1 else 's'} with a line repeated twice in a row")
+    if covered['status'] == 'no-posts-in-window' and not covered.get('oldest_seen') and (previous or {}).get('oldest_seen'):
+        warnings.append('no posts read, though the last read found some')
+    return warnings
+
+
 def facebook_sample(target, data):
     checked = lw.stamp(data['collected_at'])
     posts = []
@@ -178,6 +198,8 @@ def main(argv=None):
                 except (ValueError, OSError, KeyError, subprocess.SubprocessError) as exc:
                     covered, collected = summarize(target, [], checked, 'unavailable'), []
                     print(f"{site}: {type(exc).__name__}")
+                if warnings := read_checks(covered, collected, coverage.get((site, account))):
+                    covered['warnings'] = warnings
                 coverage[site,account] = covered
                 for p in collected:
                     posts[p['platform'],p['url']] = p

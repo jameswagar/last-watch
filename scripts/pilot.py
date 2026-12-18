@@ -263,9 +263,16 @@ def judgment_status(stats):
             f"{stats['pending']} pending.</p>")
 
 
+def judged_text(post):
+    """What the highlight judge reads: the post's words, plus the title of an article it shares, which is kept
+    beside the text rather than in it."""
+    article = (post.get('context') or {}).get('article') or {}
+    return post['text'] + (f"\n\nShared article: {article['title']}" if article.get('title') else '')
+
+
 def classify(post, now, cache, stats=None):
     if cache is not None and post['platform'] in JEV_SOURCES:
-        judged = judge.judge(cache, post['text'], allow_live=stats is not None and not stats['error'])
+        judged = judge.judge(cache, judged_text(post), allow_live=stats is not None and not stats['error'])
         if judged['cached'] and not judged.get('error'):
             if stats is not None:
                 stats['cached'] += 1
@@ -285,6 +292,12 @@ def classify(post, now, cache, stats=None):
         return 'other', 'drop'
     category = row[-1]
     return CATEGORIES.get(category, 'loss' if digest.SUPPORT.search(post['text']) and not any(word in post['text'].casefold() for word in ('diagnosed', 'surgery')) else 'health'), 'surface'
+
+
+def read_check_lines(result):
+    """One line per warning a profile read raised (watchlist.read_checks), shared by the dashboard and the email."""
+    return [f"{row['name']} · {network_name(row['platform'])}" + (f", read {row['checked_at'][:10]}" if row.get('checked_at') else '') + f": {w}"
+            for row in result.get('profiles', []) for w in row.get('warnings') or []]
 
 
 def coverage_summary(result):
@@ -425,7 +438,11 @@ def dashboard(result, matched_people, fresh_history, display_zone=DEFAULT_DISPLA
     for row in result.get('profiles', []):
         oldest = f" · oldest dated post found: {row['oldest_seen'][:10]}" if row.get('oldest_seen') else ''
         check = f" · sampled {row['checked_at'][:10]}" if row.get('checked_at') else ''
-        profiles.append(f"<li>{escape(row['name'])} · {escape(network_name(row['platform']))}: {escape(row['status'].replace('-', ' '))}{check}{oldest}</li>")
+        warned = f" · read check: {'; '.join(row['warnings'])}" if row.get('warnings') else ''
+        profiles.append(f"<li>{escape(row['name'])} · {escape(network_name(row['platform']))}: {escape(row['status'].replace('-', ' '))}{check}{oldest}{escape(warned)}</li>")
+    checks = read_check_lines(result)
+    checks_html = ('<h2>Read checks</h2><p>These profile reads may have gone wrong. Nothing was changed because of them.</p><ul>'
+                   + ''.join(f'<li>{escape(line)}</li>' for line in checks) + '</ul>') if checks else ''
     watch_html = ('<details><summary>Watchlist profile coverage</summary><p>Oldest post found is sample depth, not proof all earlier posts were checked.</p><ul>'
                   + ''.join(profiles) + '</ul></details>') if profiles else ''
     return clean_links.decorate(reading_edition.decorate(f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -436,7 +453,7 @@ def dashboard(result, matched_people, fresh_history, display_zone=DEFAULT_DISPLA
 {not_connected_section(result.get('not_connected', []))}<h2>Posts</h2><p>{len(ordered)} collected posts, grouped by person. People are ordered by their newest collected post. Post dates: {escape(display_zone)}. Coverage varies by network.</p><p>{escape(recent_status)}</p>
 <div role="group" aria-label="Filter by network">{filters}</div><p><label><input id="highlights-only" type="checkbox"> Highlights only</label></p>
 <p id="no-visible-posts" hidden>No posts match these filters.</p>{''.join(blocks)}{trends_html}
-<h2>Source coverage</h2><ul>{''.join(coverage)}</ul>{watch_html}
+{checks_html}<h2>Source coverage</h2><ul>{''.join(coverage)}</ul>{watch_html}
 {judgment_status(result.get('judgment'))}
 <p>Facebook and Instagram feeds, the Hub lobby, and YouTube uploads are bounded samples. Profile results show the last direct check. Mastodon samples public posts only from matched accounts.</p></main><script>{outreach_queue.SCRIPT}</script></body></html>'''))
 

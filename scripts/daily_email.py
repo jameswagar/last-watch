@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 from last_watch import stamp
 from network_names import network_name
-from pilot import coverage_summary
+from pilot import coverage_summary, read_check_lines
 
 PT = ZoneInfo('America/Los_Angeles')
 
@@ -74,6 +74,9 @@ def message(result, dashboard):
         lines.append(result['trending_status'])
     lines += ['', 'Source coverage']
     lines += [f"- {row['network']}: {row['status']}" for row in coverage_summary(result)]
+    checks = read_check_lines(result)
+    if checks:
+        lines += ['', 'Read checks'] + [f'- {line}' for line in checks]
     new = result.get('newly_flagged') or []
     if new:
         lines += ['', f"{len(new)} new contact{'s' if len(new) != 1 else ''} you're not connected with yet: {', '.join(new)}"]
