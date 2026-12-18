@@ -58,6 +58,17 @@
   <div><a href="https://www.linkedin.com/in/joe-shared/"><div>Joe Shared</div></a><div><span>3w •<span> </span><svg aria-hidden="false" width="16" height="16"></svg></span></div></div>
   <div><span>Something Joe said.</span></div>
 </div></div>
+
+<!-- 5. A shared article card. LinkedIn writes its title twice: visibly under aria-hidden="true", and again for
+     screen readers in a span clipped to 1px (its class names are generated, so only the style marks it). -->
+<style>.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }</style>
+<div role="listitem" id="article"><div>
+  <h2><span>Feed post</span></h2>
+  <div><a href="https://www.linkedin.com/in/ada-example/"><div>Ada Example</div><div> • 1st</div></a><div><span>Head of Growth</span></div><div><span>1mo •</span></div></div>
+  <div><span>Worth a read.</span></div>
+  <div><a href="https://example.com/story"><p><span><span class="sr">Example Fund raises $10M</span><span aria-hidden="true">Example Fund raises $10M</span></span></p><p>example.com</p></a></div>
+  <div><a href="https://www.linkedin.com/in/ada-example/recent-activity/all/"><div>3 reactions</div></a><button>Like</button></div>
+</div></div>
 </main>
 <script>
   // Mimic LinkedIn: "… more" expands in place and the button goes away.

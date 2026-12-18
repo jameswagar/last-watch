@@ -50,5 +50,9 @@ await withFixture(join(here, 'fixtures/linkedin_posts.html'), async ev => {
   assert.equal(photo.context.shared, null);
 
   assert.equal(await run('repost'), null);                          // someone else's words are not collected
-  console.log('LinkedIn post extractor verified in Chrome: reshare, plain, photo, and repost fixtures.');
+
+  // An article title LinkedIn also writes for screen readers is read once, and the page is left as it was.
+  assert.equal((await run('article')).text, 'Worth a read.\n\nExample Fund raises $10M\n\nexample.com');
+  assert.equal(await ev(`document.querySelector('#article .sr').style.display`), '');
+  console.log('LinkedIn post extractor verified in Chrome: reshare, plain, photo, repost, and article fixtures.');
 });

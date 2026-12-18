@@ -16,7 +16,16 @@
     const AGE = /^\d+\s?(mo|yr|s|m|h|d|w)\s*•/;
     const STOP = /^(Like|Comment|Repost|Send|Share|\d[\d,]*\s+(reactions?|comments?|reposts?)|[\d,]+)$/;
     const NOISE = /^(…|\.\.\.) ?(see )?more$|^Follow$|^Visit my website$/i;
-    const lines = el => el.innerText.split('\n').map(x => x.trim());
+    // LinkedIn writes some text twice: visibly under aria-hidden="true", and beside it clipped to 1px for screen
+    // readers. innerText keeps both, so the screen-reader twin is hidden while the text is read, then put back.
+    const srOnly = e => { const s = getComputedStyle(e); return s.position === 'absolute' && s.overflow === 'hidden' && parseFloat(s.width) <= 1 && parseFloat(s.height) <= 1; };
+    const twins = el => [...el.querySelectorAll('[aria-hidden="true"]')].flatMap(v => [...(v.parentElement?.children || [])]
+      .filter(e => e !== v && v.textContent.trim() && e.textContent.trim() === v.textContent.trim() && srOnly(e)));
+    const lines = el => {
+      const hide = twins(el), was = hide.map(e => e.style.display);
+      hide.forEach(e => { e.style.display = 'none'; });
+      try { return el.innerText.split('\n').map(x => x.trim()); } finally { hide.forEach((e, i) => { e.style.display = was[i]; }); }
+    };
     const prose = arr => arr.filter(x => !NOISE.test(x)).join('\n').trim();
     const cut = (arr, from) => { const i = arr.findIndex((x, k) => k > from && STOP.test(x)); return i < 0 ? arr.length : i; };
     const path = href => { try { const u = new URL(href); return u.hostname.endsWith('linkedin.com') ? u.origin + u.pathname.replace(/\/$/, '') : ''; } catch { return ''; } };
