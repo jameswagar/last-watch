@@ -22,9 +22,10 @@ export async function withDashboard(run, refreshCommand = null) {
     if (listenerDown) { res.writeHead(502); return res.end('down'); }
     const chunks = []; for await (const c of req) chunks.push(c);
     const headers = {'Tailscale-User-Login': 'owner'};
-    for (const h of ['origin', 'content-type']) if (req.headers[h]) headers[h] = req.headers[h];
+    for (const h of ['origin', 'content-type', 'cookie']) if (req.headers[h]) headers[h] = req.headers[h];
     const r = await fetch(`http://127.0.0.1:${listener}${req.url}`, {method: req.method, headers, body: req.method === 'POST' ? Buffer.concat(chunks) : undefined});
-    res.writeHead(r.status, {'Content-Type': r.headers.get('content-type') || 'text/plain'});
+    res.writeHead(r.status, {'Content-Type': r.headers.get('content-type') || 'text/plain',
+      ...(r.headers.getSetCookie().length ? {'Set-Cookie': r.headers.getSetCookie()} : {})});
     res.end(Buffer.from(await r.arrayBuffer()));
   });
   proxy.listen(0, '127.0.0.1'); await once(proxy, 'listening');

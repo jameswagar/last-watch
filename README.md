@@ -235,6 +235,10 @@ them; the daily refresh passes both.
 - **Post context.** Reshares, quotes, tagged people, photos and LinkedIn article previews are kept beside
   the post text and shown under it. An article preview shows its title and a link to the article, labelled
   with the site it goes to. In-page extractors live in `scripts/*_post.js` and are tested against synthetic pages.
+- **Looks and text size.** The dashboard and Matching (with Settings) share two looks, **Classic** and
+  **Newspaper**, picked from the links at the top of either page and remembered in a cookie (`lw-edition`) so
+  every page wears the same one. On touch screens an **A− A+** pair steps the text through four sizes (`lw-text`),
+  and post text is set a little heavier. Matching runs no script; it reads the cookies when it builds the page.
 - **Times.** Dashboard dates use Pacific time by default (`--display-timezone` to change); stored
   times are UTC.
 - **Config-driven mode.** `last_watch.py run --config` reads Beeper (Desktop API or CLI), an mbox mail

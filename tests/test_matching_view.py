@@ -562,3 +562,43 @@ class SettingsBrokenFile(unittest.TestCase):
             self.assertEqual(problems, {})
             html = settings_view.review({'dismiss_days': [None, 30]}, values, settings.version(data), 't', '/matching')
             self.assertIn('<td>(invalid)</td><td>30</td>', html)
+
+
+class Looks(unittest.TestCase):
+    """Matching wears the Classic or Newspaper look and the text size picked on the feed (cookies), without script."""
+    setUp, call = PersonActions.setUp, PersonActions.call
+
+    def get(self, path, cookie=None):
+        headers = {'Tailscale-User-Login': 'owner', **({'Cookie': cookie} if cookie else {})}
+        with closing(HTTPConnection('127.0.0.1', self.port, timeout=4)) as c:
+            c.request('GET', path, headers=headers)
+            r = c.getresponse()
+            return r.status, r.getheader('Set-Cookie') and r.msg.get_all('Set-Cookie'), r.read().decode()
+
+    def test_the_page_renders_the_look_it_is_given(self):
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.executescript(g.SCHEMA)
+            html = view.page(db, section='names', look=('paper', '3'))
+        self.assertIn('<html lang="en" class="text-3">', html)
+        self.assertIn('<body class="paper-edition">', html)
+        self.assertIn('href="?view=names&amp;edition=paper" aria-current="page">Newspaper</a>', html)
+        self.assertIn('<h1>Matching</h1>', html)
+        self.assertIn('.paper-edition .paper-masthead~h1{display:none}', html)                # shared styles, not a copy
+        self.assertIn('body{font:1rem system-ui', html)
+
+    def test_the_saved_cookie_picks_the_look_and_a_forged_one_means_the_default(self):
+        status, cookies, html = self.get('/matching?view=names', 'lw-edition=paper; lw-text=2')
+        self.assertEqual((status, cookies), (200, None))
+        self.assertIn('<body class="paper-edition">', html)
+        self.assertIn('class="text-2"', html)
+        _, _, html = self.get('/?view=names', 'lw-edition="<script>"; lw-text=9')              # as tailscale serve forwards it
+        self.assertIn('<body class="">', html)
+        self.assertIn('class="text-1"', html)
+        self.assertNotIn('<script', html)
+
+    def test_its_own_switch_remembers_the_choice_for_the_feed_too(self):
+        status, cookies, html = self.get('/matching?view=settings&edition=paper&text=4', 'lw-edition=classic')
+        self.assertEqual(status, 200)
+        self.assertEqual(sorted(c.split(';')[0] for c in cookies), ['lw-edition=paper', 'lw-text=4'])
+        self.assertIn('<body class="paper-edition">', html)
+        self.assertIn('href="?view=settings&amp;text=4" aria-disabled="true"', html)
