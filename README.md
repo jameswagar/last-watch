@@ -45,7 +45,12 @@ calendar (Google) ─┘   (ranked)            accounts    └─ Bluesky, Masto
    the next run on. The **Dismissed** filter finds it again, with **Restore**. Dismissals are kept for
    `pilot --dismiss-days` (default 30), then forgotten. They are saved by the Matching listener
    (`/matching/dismiss`, same origin as the dashboard), so Dismiss is unavailable when Matching is down.
-   Reached out, Snooze and Not relevant are kept in the browser only.
+   **Dismiss all** in a person's header dismisses all their posts on the page at once (only the network
+   filtered to, if any), with one Undo. **Snooze** in the same header hides a person for 1 week, 2 weeks
+   or 1 month on every device and keeps them out of highlights and the email; when it ends, everything
+   they posted comes back. The **Snoozed** filter finds snoozed people, with **Unsnooze**
+   (`/matching/snooze`).
+   Reached out, Snooze 24 hours and Not relevant on a single post are kept in the browser only.
    **Refresh now**, beside "Latest run", starts a refresh on demand and reloads the page when it ends
    cleanly; a failed run names its failed or skipped steps and leaves the page as it was. Only one
    refresh runs at a time, so while any is running (the daily one included) the page says so instead.

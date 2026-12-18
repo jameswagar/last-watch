@@ -1,6 +1,7 @@
 import sqlite3
 import unittest
 from contextlib import closing
+from datetime import datetime, timezone
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -325,6 +326,72 @@ class DismissEndpoint(unittest.TestCase):
                 finally:
                     server.shutdown()
                     t.join()
+
+
+class PersonActions(unittest.TestCase):
+    """Dismiss all (a batch of posts) and Snooze (a person) from the dashboard's person headers."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.data = Path(tmp.name)
+        (self.data/'Pilot').mkdir()
+        with closing(g.connect(self.data/'graph.db')):
+            pass
+        self.origin = 'https://private.example'
+        self.lock = self.data/'Pilot/refresh.lock'
+        server = ThreadingHTTPServer(('127.0.0.1',0),view.handler(self.data/'graph.db',self.lock,'owner',self.origin))
+        Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port = server.server_port
+        self.token = self.call('GET', '/matching/snooze')[1]['token']
+
+    def call(self, method, path, **form):
+        headers = {'Tailscale-User-Login': 'owner'}
+        body = None
+        if method == 'POST':
+            headers.update({'Origin': self.origin, 'Content-Type': 'application/x-www-form-urlencoded'})
+            body = urlencode({'token': self.token, **form})
+        with closing(HTTPConnection('127.0.0.1', self.port, timeout=4)) as c:
+            c.request(method, path, headers=headers, body=body)
+            r = c.getresponse()
+            return r.status, json.loads(r.read())
+
+    def test_dismiss_all_saves_every_post_in_one_request(self):
+        posts = [['x', 'https://x.com/ada/status/1', 'Ada Example'], ['x', 'https://x.com/ada/status/2', 'Ada Example']]
+        self.assertEqual(self.call('POST', '/matching/dismiss', action='dismiss', posts=json.dumps(posts)), (200, {'ok': True}))
+        self.assertEqual(sorted(self.call('GET', '/matching/dismiss')[1]['dismissed']), [p[:2] for p in posts])
+        bad = posts + [['x', 'javascript:alert(1)', 'Ada Example']]
+        self.assertEqual(self.call('POST', '/matching/dismiss', action='restore', posts=json.dumps(bad))[0], 400)
+        self.assertEqual(len(self.call('GET', '/matching/dismiss')[1]['dismissed']), 2, 'a bad batch changes nothing')
+        self.assertEqual(self.call('POST', '/matching/dismiss', action='restore', posts=json.dumps(posts))[0], 200)
+        self.assertEqual(self.call('GET', '/matching/dismiss')[1]['dismissed'], [])
+        many = [['x', f'https://x.com/ada/status/{n}', 'Ada'] for n in range(201)]
+        self.assertEqual(self.call('POST', '/matching/dismiss', action='dismiss', posts=json.dumps(many))[0], 400)
+
+    def test_snooze_lists_until_unsnoozed(self):
+        self.assertEqual(self.call('GET', '/matching/snooze')[1]['snoozed'], [])
+        status, got = self.call('POST', '/matching/snooze', action='snooze', person='ada example', name='Ada Example', days='14')
+        self.assertEqual(status, 200)
+        until = datetime.fromisoformat(got['until'])
+        self.assertAlmostEqual((until - datetime.now(timezone.utc)).total_seconds(), 14 * 86400, delta=60)
+        self.assertEqual(self.call('GET', '/matching/snooze')[1]['snoozed'], [['ada example', got['until']]])
+        with closing(HTTPConnection('127.0.0.1', self.port, timeout=4)) as c:   # as tailscale serve forwards it
+            c.request('GET', '/snooze', headers={'Tailscale-User-Login': 'owner'})
+            self.assertEqual(len(json.loads(c.getresponse().read())['snoozed']), 1)
+        self.assertEqual(self.call('POST', '/matching/snooze', action='unsnooze', person='ada example')[0], 200)
+        self.assertEqual(self.call('GET', '/matching/snooze')[1]['snoozed'], [])
+
+    def test_snooze_refuses_bad_requests_and_waits_for_a_refresh(self):
+        for form in (dict(action='snooze', person='ada example', name='Ada', days='3'), dict(action='mute', person='ada example'),
+                     dict(action='snooze', person='', name='Ada', days='7'), dict(action='snooze', person='ada', name='Ada', days='x')):
+            self.assertEqual(self.call('POST', '/matching/snooze', **form)[0], 400, form)
+        self.assertEqual(self.call('POST', '/matching/snooze', action='snooze', person='ada', name='Ada', days='7', token='wrong')[0], 403)
+        self.assertTrue(view.take_lock(self.lock))
+        status, got = self.call('POST', '/matching/snooze', action='snooze', person='ada', name='Ada', days='7')
+        self.assertEqual((status, got['error']), (409, 'A refresh is running. Try again in a few minutes.'))
+        view.drop_lock(self.lock)
+        self.assertEqual(self.call('GET', '/matching/snooze')[1]['snoozed'], [])
 
 
 class RefreshNow(unittest.TestCase):

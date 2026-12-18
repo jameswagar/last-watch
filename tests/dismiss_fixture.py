@@ -21,7 +21,8 @@ with graph_store.connect(data / 'graph.db') as db:
 post = lambda who, n, text: dict(author=who.title() + ' Example', authorLink=f'https://www.facebook.com/{who}/', age='an hour ago', text=text,
                                  link=f'https://www.facebook.com/{who}/posts/{n}')
 (data / 'feed.json').write_text(json.dumps({'source': 'facebook_friends_feed', 'collected_at': NOW,
-                                            'posts': [post('ada', 1, 'I started a new job today!'), post('bo', 2, 'Lunch was good.')]}))
+                                            'posts': [post('ada', 1, 'I started a new job today!'), post('bo', 2, 'Lunch was good.'),
+                                                      post('ada', 3, 'We moved to a new city.')]}))
 subprocess.run([sys.executable, str(ROOT / 'last-watch'), 'pilot', '--graph', str(data / 'graph.db'), '--state', str(data / 'Pilot/history.sqlite3'),
                 '--as-of', NOW, '--dashboard', str(data / 'index.html'), '--facebook-capture', str(data / 'feed.json')],
                check=True, capture_output=True)

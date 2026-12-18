@@ -122,7 +122,7 @@ class Pilot(unittest.TestCase):
         result = dict(generated_at=NOW, items=[], catch_up=[], coverage={}, trending_status='No news.',
                       collected_posts=[older, same_name, newest], routes={'ada': {'email': 'ada@example.com'}})
         html = pilot.dashboard(result, 2, [])
-        groups = html.split('<section data-person-posts>')[1:]
+        groups = html.split('<section data-person-posts ')[1:]
         self.assertEqual(len(groups), 2)
         self.assertEqual([g.count('Open Beeper') for g in groups], [1, 1])
         self.assertEqual([g.count('data-action="irrelevant"') for g in groups], [2, 1])
@@ -385,7 +385,7 @@ class Pilot(unittest.TestCase):
         result = dict(generated_at=NOW, items=[], catch_up=[], coverage={}, trending_status='No news.',
                       collected_posts=[post('linkedin', 10), post('linkedin', 9), post('facebook', 8)])
         html = pilot.dashboard(result, 1, [])
-        block = html.split('<section data-person-posts>')[1].split('</section>')[0]
+        block = html.split('<section data-person-posts ')[1].split('</section>')[0]
         header = block.split('</header>')[0]
         self.assertEqual(block.count('<header'), 1)
         self.assertIn('data-fold-all', header)
@@ -459,6 +459,45 @@ class Dismissed(unittest.TestCase):
             self.assertNotIn(' data-dismissed="', html)
             with closing(sqlite3.connect(p / 'history.db')) as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM dismissed').fetchone(), (0,))
+
+
+class Snoozed(Dismissed):
+    """A snoozed person leaves highlights and the email while the snooze lasts; the page carries them, marked, and the
+    header offers Dismiss all and Snooze. When the snooze ends everything comes back and the record is forgotten."""
+    def snooze(self, p, when, days):
+        import snoozes
+        from datetime import datetime
+        with closing(sqlite3.connect(p / 'history.db')) as db:
+            return snoozes.snooze(db, 'ada example', 'Ada Example', days, datetime.fromisoformat(when.replace('Z', '+00:00')))
+
+    def test_a_snoozed_person_is_no_highlight_until_the_snooze_ends(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            self.setup(p)
+            data, html = self.run_pilot(p)
+            self.assertIn('<section data-person-posts data-person="ada example" data-person-name="Ada Example">', html)
+            self.assertIn('<button type="button" data-dismiss-all>Dismiss all</button>', html)
+            for days, label in ((7, '1 week'), (14, '2 weeks'), (30, '1 month')):
+                self.assertIn(f'<button type="button" data-snooze-days="{days}">{label}</button>', html)
+            self.assertIn('Snoozed (<span id="snoozed-count">0</span>)', html)
+
+            until = self.snooze(p, '2026-12-14T11:00:00Z', 7)
+            data, html = self.run_pilot(p)
+            self.assertEqual((data['items'], data['catch_up']), ([], []))   # nothing for the email either
+            self.assertIn(f'data-person="ada example" data-person-name="Ada Example" data-snoozed-until="{until}">', html)
+            self.assertIn('I started a new job today!', html)
+            self.assertIn('Snoozed (<span id="snoozed-count">1</span>)', html)
+
+    def test_an_ended_snooze_brings_everything_back_and_is_forgotten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            self.setup(p)
+            self.snooze(p, '2026-12-07T12:00:00Z', 7)   # ends exactly at NOW
+            data, html = self.run_pilot(p)
+            self.assertEqual([i['url'] for i in data['items']], [self.POST])
+            self.assertNotIn('data-snoozed-until', html)
+            with closing(sqlite3.connect(p / 'history.db')) as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM snoozed').fetchone(), (0,))
 
 
 class ThinSample(unittest.TestCase):
@@ -665,7 +704,7 @@ class NameOnly(unittest.TestCase):
         result = dict(generated_at=NOW, items=[], catch_up=[], coverage={}, trending_status='No news.', collected_posts=[post])
         confirmed = {**post, 'platform': 'bluesky', 'url': 'https://bsky.app/profile/a/post/1', 'name_match': False}
         result['collected_posts'].append(confirmed)
-        section = pilot.dashboard(result, 1, []).split('<section data-person-posts>')[1]
+        section = pilot.dashboard(result, 1, []).split('<section data-person-posts ')[1]
         header = section.split('</header>')[0]
         self.assertIn('Matched by name only on LinkedIn ·', header)
         self.assertIn('href="/matching"', header)

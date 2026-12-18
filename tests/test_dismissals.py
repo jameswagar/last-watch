@@ -37,6 +37,18 @@ class Store(unittest.TestCase):
                 d.dismiss(self.db, platform, url, name, NOW)
         self.assertEqual(d.listed(self.db), {})
 
+    def test_many_posts_are_dismissed_and_restored_together(self):
+        posts = [('x', URL, 'Ada Example'), ('linkedin', 'https://www.linkedin.com/feed/update/urn:li:share:1', 'Ada Example')]
+        d.dismiss_many(self.db, posts, NOW)
+        self.assertEqual(set(d.listed(self.db)), {(p, u) for p, u, _ in posts})
+        d.restore_many(self.db, posts[:1])
+        self.assertEqual(list(d.listed(self.db)), [posts[1][:2]])
+
+    def test_one_bad_post_saves_none_of_the_batch(self):
+        with self.assertRaises(ValueError):
+            d.dismiss_many(self.db, [('x', URL, 'Ada'), ('x', 'javascript:alert(1)', 'Ada')], NOW)
+        self.assertEqual(d.listed(self.db), {})
+
 
 if __name__ == '__main__':
     unittest.main()

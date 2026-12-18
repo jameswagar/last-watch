@@ -24,7 +24,12 @@ SCRIPT = '''(() => {
   const dismissedCount = document.getElementById('dismissed-count');
   let dismissToken = null;
   const postKey = card => card.dataset.network + ' ' + card.dataset.url;
-  const dismissButtons = enabled => { for (const b of document.querySelectorAll('[data-dismiss], [data-restore]')) b.disabled = !enabled; };
+  const dismissButtons = enabled => { for (const b of document.querySelectorAll('[data-dismiss], [data-restore], [data-dismiss-all]')) b.disabled = !enabled; };
+  const showSnoozed = document.getElementById('show-snoozed');
+  const snoozedCount = document.getElementById('snoozed-count');
+  const snoozeButtons = enabled => { for (const b of document.querySelectorAll('[data-snooze-days], [data-unsnooze]')) b.disabled = !enabled; };
+  const snoozedUntil = group => { const t = Date.parse(group.dataset.snoozedUntil || ''); return t > Date.now() ? t : 0; };
+  const day = t => new Date(t).toLocaleDateString([], {month: 'short', day: 'numeric'});
   const suggestions = document.getElementById('show-suggestions');
   const suggestionKey = 'last-watch-show-suggestions-v1';
   const notice = document.getElementById('queue-notice');
@@ -46,11 +51,19 @@ SCRIPT = '''(() => {
   try { suggestions.checked = localStorage.getItem(suggestionKey) === 'yes'; }
   catch { suggestions.checked = false; }
   const draw = () => {
+    for (const group of groups) {
+      const t = snoozedUntil(group);
+      group.querySelector('[data-snooze-menu]').hidden = !!t;
+      group.querySelector('[data-snoozed-note]').hidden = !t;
+      group.querySelector('[data-snoozed-note]').textContent = t ? 'Snoozed until ' + day(t) : '';
+      group.querySelector('[data-unsnooze]').hidden = !t;
+    }
     for (const card of cards) {
       const mark = state[card.dataset.update];
       const active = !!mark && (!mark.until || mark.until > Date.now());
       const gone = card.hasAttribute('data-dismissed');
       card.hidden = gone !== showDismissed.checked || (network !== '' && card.dataset.network !== network)
+        || !!snoozedUntil(card.closest('[data-person-posts]')) !== showSnoozed.checked
         || (!gone && ((active && !show.checked) || (highlights.checked && card.dataset.highlight !== '1')
           || (card.hasAttribute('data-overflow') && card.closest('[data-person-posts]').querySelector('[data-show-more]')?.getAttribute('aria-expanded') !== 'true')));
       card.querySelector('[data-dismiss]').hidden = gone;
@@ -63,11 +76,13 @@ SCRIPT = '''(() => {
       card.toggleAttribute('data-folded', !!fold && fold.getAttribute('aria-expanded') === 'false');
     }
     dismissedCount.textContent = String(cards.filter(card => card.hasAttribute('data-dismissed')).length);
+    snoozedCount.textContent = String(groups.filter(snoozedUntil).length);
     for (const group of groups) group.hidden = !group.querySelector('article[data-update]:not([hidden])');
     empty.hidden = groups.some(group => !group.hidden);
   };
   show.addEventListener('change', draw);
   showDismissed.addEventListener('change', draw);
+  showSnoozed.addEventListener('change', draw);
   const syncFoldAll = group => {
     const open = [...group.querySelectorAll('[data-fold-network]')].some(b => b.getAttribute('aria-expanded') === 'true');
     const all = group.querySelector('[data-fold-all]');
@@ -119,14 +134,62 @@ SCRIPT = '''(() => {
     catch { notice.textContent = 'Could not save this action beyond the current page.'; }
     draw();
   });
-  const send = (card, action) => fetch('/matching/dismiss', {method: 'POST', credentials: 'same-origin',
-      body: new URLSearchParams({token: dismissToken, action, platform: card.dataset.network, url: card.dataset.url, name: card.dataset.name})})
+  const post = (path, fields) => fetch('/matching/' + path, {method: 'POST', credentials: 'same-origin',
+      body: new URLSearchParams({token: dismissToken, ...fields})})
     .then(async r => {
-      if (r.ok) return;
+      if (r.ok) return r.json();
       let reason = 'Could not save. Try again.';
       try { reason = (await r.json()).error || reason; } catch {}
       throw new Error(reason);
     }, () => { throw new Error('Could not reach Matching. Try again.'); });
+  const send = (card, action) => post('dismiss', {action, platform: card.dataset.network, url: card.dataset.url, name: card.dataset.name});
+  const say = (text, undo) => {
+    notice.textContent = text;
+    if (!undo) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Undo';
+    button.addEventListener('click', undo);
+    notice.append(button);
+  };
+  // Dismiss all: every post of this person's not yet dismissed, on the network filtered to, in one request.
+  const dismissMany = (list, action) => post('dismiss', {action, posts: JSON.stringify(list.map(c => [c.dataset.network, c.dataset.url, c.dataset.name]))})
+    .then(() => {
+      for (const c of list) action === 'dismiss' ? c.setAttribute('data-dismissed', new Date().toISOString()) : c.removeAttribute('data-dismissed');
+      draw();
+    });
+  document.addEventListener('click', e => {
+    const button = e.target.closest('[data-dismiss-all]');
+    if (!button || !dismissToken) return;
+    const group = button.closest('[data-person-posts]');
+    const list = [...group.querySelectorAll('article[data-update]')]
+      .filter(c => !c.hasAttribute('data-dismissed') && (network === '' || c.dataset.network === network));
+    if (!list.length) { say('Nothing of ' + group.dataset.personName + "'s left to dismiss."); return; }
+    button.disabled = true;
+    dismissMany(list, 'dismiss')
+      .then(() => say('Dismissed ' + list.length + ' of ' + group.dataset.personName + "'s posts. ",
+        () => dismissMany(list, 'restore').then(() => say('Restored ' + list.length + ' of ' + group.dataset.personName + "'s posts."), err => say(err.message))))
+      .catch(err => say(err.message)).finally(() => { button.disabled = false; });
+  });
+  // Snooze: the person is hidden everywhere until the date the listener answers; when it passes, everything comes back.
+  const unsnooze = group => post('snooze', {action: 'unsnooze', person: group.dataset.person})
+    .then(() => { delete group.dataset.snoozedUntil; draw(); });
+  document.addEventListener('click', e => {
+    const button = e.target.closest('[data-snooze-days], [data-unsnooze]');
+    if (!button || !dismissToken) return;
+    const group = button.closest('[data-person-posts]');
+    const name = group.dataset.personName;
+    button.disabled = true;
+    const done = button.hasAttribute('data-unsnooze')
+      ? unsnooze(group).then(() => say('Unsnoozed ' + name + '.'))
+      : post('snooze', {action: 'snooze', person: group.dataset.person, name, days: button.dataset.snoozeDays}).then(body => {
+          group.dataset.snoozedUntil = body.until;
+          draw();
+          say('Snoozed ' + name + ' until ' + day(Date.parse(body.until)) + '. ',
+            () => unsnooze(group).then(() => say('Unsnoozed ' + name + '.'), err => say(err.message)));
+        });
+    done.catch(err => say(err.message)).finally(() => { button.disabled = false; });
+  });
   document.addEventListener('click', e => {
     const button = e.target.closest('[data-dismiss], [data-restore], [data-undo-dismiss]');
     if (!button || !dismissToken) return;
@@ -149,6 +212,20 @@ SCRIPT = '''(() => {
     }).catch(err => { notice.textContent = err.message; }).finally(() => { button.disabled = false; });
   });
   dismissButtons(false);
+  snoozeButtons(false);
+  fetch('/matching/snooze', {credentials: 'same-origin'})
+    .then(r => r.ok ? r.json() : Promise.reject(new Error(String(r.status))))
+    .then(data => {
+      dismissToken = dismissToken || data.token;
+      const until = new Map(data.snoozed);
+      for (const group of groups) {
+        if (until.has(group.dataset.person)) group.dataset.snoozedUntil = until.get(group.dataset.person);
+        else delete group.dataset.snoozedUntil;  // unsnoozed since the last run
+      }
+      snoozeButtons(true);
+      draw();
+    })
+    .catch(() => { notice.textContent = 'Snooze is unavailable: Matching could not be reached. Reload to try again.'; });
   fetch('/matching/dismiss', {credentials: 'same-origin'})
     .then(r => r.ok ? r.json() : Promise.reject(new Error(String(r.status))))
     .then(data => {
@@ -217,6 +294,10 @@ SCRIPT = '''(() => {
   get().then(show).catch(unreachable);
 })();'''
 
+PERSON_CONTROLS = ('<p data-person-controls><button type="button" data-dismiss-all>Dismiss all</button> '
+                   '<span data-snooze-menu>Snooze: <button type="button" data-snooze-days="7">1 week</button> '
+                   '<button type="button" data-snooze-days="14">2 weeks</button> <button type="button" data-snooze-days="30">1 month</button></span>'
+                   '<span data-snoozed-note hidden></span> <button type="button" data-unsnooze hidden>Unsnooze</button></p>')
 REFRESH_NOW = ' <span id="refresh-now"><button type="button" hidden>Refresh now</button> <span role="status"></span></span>'
 
 

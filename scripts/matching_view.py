@@ -17,6 +17,7 @@ import connected
 import corrections
 import discovery
 import dismissals
+import snoozes
 import refresh_now
 import settings
 import settings_view
@@ -30,6 +31,8 @@ DISMISS = PATH + '/dismiss'  # called by the dashboard page on the same origin
 DISMISS_PATHS = (DISMISS, '/dismiss')  # tailscale serve strips its /matching mount, as it does for '/'
 REFRESH = PATH + '/refresh'  # the dashboard's Refresh now button
 REFRESH_PATHS = (REFRESH, '/refresh')
+SNOOZE = PATH + '/snooze'
+SNOOZE_PATHS = (SNOOZE, '/snooze')
 ROOT = Path(__file__).resolve().parents[1]
 VIEWS = ('suggested','unconnected','pending','confirm','reject','names','settings')
 
@@ -244,7 +247,7 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
             if self.headers.get_all('Tailscale-User-Login') != [owner]:
                 self.respond(403, 'Sign in to Tailscale as the Last Watch owner.')
                 return False
-            if urlsplit(self.path).path not in (PATH, PATH+'/', '/', *DISMISS_PATHS, *REFRESH_PATHS):
+            if urlsplit(self.path).path not in (PATH, PATH+'/', '/', *DISMISS_PATHS, *REFRESH_PATHS, *SNOOZE_PATHS):
                 self.respond(404, 'Not found.')
                 return False
             return True
@@ -252,30 +255,48 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
         def answer(self, status, **body):
             self.respond(status, json.dumps(body), kind='application/json')
 
-        def dismissed_list(self):
+        def read_history(self, read, what):
+            """Answer read(db) from the history database, read-only; no database yet means nothing saved yet."""
             try:
                 with closing(sqlite3.connect(history.resolve().as_uri()+'?mode=ro', uri=True)) as db:
-                    rows = dismissals.listed(db)
+                    return read(db)
             except sqlite3.OperationalError:
-                rows = {} if not history.exists() else None
-            if rows is None:
-                return self.answer(503, error='Could not read dismissed posts.')
-            self.answer(200, token=token, dismissed=[list(key) for key in rows])
+                if history.exists():
+                    self.answer(503, error=f'Could not read {what}.')
+                    return None
+                with closing(sqlite3.connect(':memory:')) as db:
+                    return read(db)
 
-        def dismiss(self):
-            """POST from the dashboard: dismiss or restore one post. Same owner, origin and token rules as Matching's forms."""
+        def dismissed_list(self):
+            rows = self.read_history(dismissals.listed, 'dismissed posts')
+            if rows is not None:
+                self.answer(200, token=token, dismissed=[list(key) for key in rows])
+
+        def snoozed_list(self):
+            rows = self.read_history(lambda db: snoozes.active(db, datetime.now(timezone.utc)), 'snoozed people')
+            if rows is not None:
+                self.answer(200, token=token, snoozed=[list(row) for row in rows.items()])
+
+        def form(self, actions, limit=4096):
+            """The posted form as a dict of single values, or None after answering 400/403. Checks the token and action."""
             try:
                 size = int(self.headers.get('Content-Length',''))
-                if not 0 < size <= 4096:
+                if not 0 < size <= limit:
                     raise ValueError()
-                data = {k: v[0] for k, v in parse_qs(self.rfile.read(size).decode(), max_num_fields=6).items() if len(v) == 1}
-                if not secrets.compare_digest(data.get('token',''), token):
-                    return self.answer(403, error='Reload the page, then try again.')
-                action, platform, url = data['action'], data['platform'], data['url']
-                if action not in ('dismiss', 'restore'):
-                    raise ValueError()
-            except (ValueError, KeyError):
-                return self.answer(400, error='Invalid request.')
+                data = {k: v[0] for k, v in parse_qs(self.rfile.read(size).decode(), max_num_fields=8).items() if len(v) == 1}
+            except ValueError:
+                self.answer(400, error='Invalid request.')
+                return None
+            if not secrets.compare_digest(data.get('token',''), token):
+                self.answer(403, error='Reload the page, then try again.')
+                return None
+            if data.get('action') not in actions:
+                self.answer(400, error='Invalid request.')
+                return None
+            return data
+
+        def save(self, write):
+            """Run write(db) on the history database while no refresh runs; answers the error, or returns write's result."""
             if not take_lock(lock):
                 return self.answer(409, error='A refresh is running. Try again in a few minutes.')
             try:
@@ -283,17 +304,49 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
                 with closing(sqlite3.connect(history)) as db:
                     if new:
                         history.chmod(0o600)
-                    if action == 'dismiss':
-                        dismissals.dismiss(db, platform, url, data.get('name',''), datetime.now(timezone.utc))
-                    else:
-                        dismissals.restore(db, platform, url)
+                    return {'ok': True, **(write(db) or {})}
             except ValueError:
-                return self.answer(400, error='Invalid request.')
+                self.answer(400, error='Invalid request.')
             except sqlite3.Error:
-                return self.answer(503, error='Could not save. Try again.')
+                self.answer(503, error='Could not save. Try again.')
             finally:
                 drop_lock(lock)
-            self.answer(200, ok=True)
+
+        def dismiss(self):
+            """POST from the dashboard: dismiss or restore one post, or a JSON list of [platform, url, name] posts at once."""
+            data = self.form(('dismiss', 'restore'), limit=65536)
+            if data is None:
+                return
+            try:
+                posts = json.loads(data['posts']) if 'posts' in data else [[data['platform'], data['url'], data.get('name','')]]
+                if not (isinstance(posts, list) and 0 < len(posts) <= 200
+                        and all(isinstance(p, list) and len(p) == 3 and all(isinstance(x, str) for x in p) for p in posts)):
+                    raise ValueError()
+            except (ValueError, KeyError):
+                return self.answer(400, error='Invalid request.')
+            now = datetime.now(timezone.utc)
+            done = self.save(lambda db: dismissals.dismiss_many(db, posts, now) if data['action'] == 'dismiss'
+                             else dismissals.restore_many(db, posts))
+            if done:
+                self.answer(200, **done)
+
+        def snooze(self):
+            """POST from the dashboard: snooze a person for 7, 14 or 30 days, or unsnooze them."""
+            data = self.form(('snooze', 'unsnooze'))
+            if data is None:
+                return
+            person = data.get('person', '')
+            if data['action'] == 'snooze':
+                try:
+                    days = int(data.get('days', ''))
+                except ValueError:
+                    return self.answer(400, error='Invalid request.')
+                now = datetime.now(timezone.utc)
+                done = self.save(lambda db: {'until': snoozes.snooze(db, person, data.get('name', ''), days, now)})
+            else:
+                done = self.save(lambda db: snoozes.unsnooze(db, person))
+            if done:
+                self.answer(200, **done)
 
         def refresh(self):
             """POST from the dashboard: start the configured refresh unless one is running."""
@@ -324,6 +377,8 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
                 return
             if urlsplit(self.path).path in DISMISS_PATHS:
                 return self.dismissed_list()
+            if urlsplit(self.path).path in SNOOZE_PATHS:
+                return self.snoozed_list()
             if urlsplit(self.path).path in REFRESH_PATHS:
                 return self.answer(200, **refresh_state())
             q = parse_qs(urlsplit(self.path).query)
@@ -402,6 +457,8 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
                 return self.respond(403,'Invalid form origin.')
             if urlsplit(self.path).path in DISMISS_PATHS:
                 return self.dismiss()
+            if urlsplit(self.path).path in SNOOZE_PATHS:
+                return self.snooze()
             if urlsplit(self.path).path in REFRESH_PATHS:
                 return self.refresh()
             try:

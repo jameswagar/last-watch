@@ -30,6 +30,23 @@ def restore(db, platform, url):
         db.execute('DELETE FROM dismissed WHERE platform=? AND url=?', (platform, url))
 
 
+def dismiss_many(db, posts, now):
+    """Dismiss several (platform, url, name) posts in one transaction: all are saved or none."""
+    for platform, url, name in posts:
+        _check(platform, url, name)
+    with db:
+        db.execute(SCHEMA)
+        db.executemany('INSERT OR IGNORE INTO dismissed VALUES (?,?,?,?)', [(p, u, n, iso(now)) for p, u, n in posts])
+
+
+def restore_many(db, posts):
+    for platform, url, *_ in posts:
+        _check(platform, url)
+    with db:
+        db.execute(SCHEMA)
+        db.executemany('DELETE FROM dismissed WHERE platform=? AND url=?', [(p, u) for p, u, *_ in posts])
+
+
 def listed(db):
     """{(platform, url): dismissed-at ISO time}. A database that never had a dismissal has none."""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dismissed'").fetchone():

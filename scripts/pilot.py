@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import digest
 import dismissals
+import snoozes
 import fb_context
 import fb_time
 import graph_store
@@ -370,6 +371,7 @@ def dashboard(result, matched_people, fresh_history, display_zone=DEFAULT_DISPLA
                 f"{suggestion}{outreach_queue.post_controls()}</article>")
 
     dismissed = result.get('dismissed', {})
+    snoozed = result.get('snoozed', {})
     highlights = {(p['platform'], p['url']): p for p in result['items'] + result['catch_up']}
     posts = {}
     for p in result.get('collected_posts', []):
@@ -399,8 +401,11 @@ def dashboard(result, matched_people, fresh_history, display_zone=DEFAULT_DISPLA
                      if named else '')
         folds = ' '.join(f'<button type="button" data-fold-network="{escape(net, quote=True)}" aria-expanded="true">{escape(network_name(net))} · {n}</button>'
                          for net, n in counts.items())
-        blocks.append(f'<section data-person-posts><header><h3>{escape(rows[0]["name"])}</h3>'
+        until = f' data-snoozed-until="{escape(snoozed[person], quote=True)}"' if person in snoozed else ''
+        blocks.append(f'<section data-person-posts data-person="{escape(person, quote=True)}" data-person-name="{escape(rows[0]["name"], quote=True)}"{until}>'
+                      f'<header><h3>{escape(rows[0]["name"])}</h3>'
                       f'<p data-fold-bar>{folds} <button type="button" data-fold-all aria-expanded="true">Collapse all</button></p>'
+                      f'{outreach_queue.PERSON_CONTROLS}'
                       f'{name_note}{outreach_queue.contact_links(routes.get(person))}</header>'
                       f'{"".join(map(card, rows, overflow))}{more}</section>')
     filters = '<button type="button" data-network-filter="" aria-pressed="true">All networks</button> '
@@ -427,7 +432,7 @@ def dashboard(result, matched_people, fresh_history, display_zone=DEFAULT_DISPLA
 <meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{outreach_queue.script_hash()}'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Last Watch</title><style>:root{{color-scheme:light dark}}body{{font:16px system-ui;max-width:50rem;margin:2rem auto;padding:0 1rem;line-height:1.5}}[data-person-posts]{{border:1px solid GrayText;border-radius:.65rem;margin:1rem 0;padding:.75rem 1rem}}[data-person-posts] header{{position:sticky;top:0;z-index:2;background:Canvas;color:CanvasText;padding-block:.4rem;border-block-end:1px solid GrayText}}[data-person-posts] header h3{{margin:0}}article[data-folded]{{display:none}}[data-fold-network]::before,[data-fold-all]::before{{content:"▾ "}}[data-fold-network][aria-expanded=false]::before,[data-fold-all][aria-expanded=false]::before{{content:"▸ "}}[data-fold-network],[data-fold-all]{{margin:.15rem;border-radius:1rem;padding:.2rem .6rem}}[data-person-posts] header p{{margin:.35rem 0 .75rem}}article{{border-block-start:1px solid GrayText;padding-block:.5rem}}li{{margin:.4rem 0}}h2{{margin-top:1.6rem}}[data-network-filter]{{margin:.2rem;border-radius:1rem;padding:.3rem .65rem}}[data-network-filter][aria-pressed=true]{{font-weight:bold;outline:1px solid currentColor}}</style></head>
 <body><main><h1>Last Watch</h1><nav aria-label="Last Watch"><a href="/matching">Matching</a></nav><p>Matched contacts: <strong>{matched_people}</strong> · Latest run: {escape(result['generated_at'])}{outreach_queue.REFRESH_NOW}</p>
-<p><label><input id="show-handled" type="checkbox"> Show handled and snoozed</label> · <label><input id="show-dismissed" type="checkbox"> Dismissed (<span id="dismissed-count">{sum(1 for p in ordered if (p['platform'], p['url']) in dismissed)}</span>)</label> · <label><input id="show-suggestions" type="checkbox"> Show suggested replies</label> · {outreach_queue.TAG_TOGGLE} <small>Handled and snoozed are saved in this browser only; Dismiss holds on every device for {result.get('dismiss_days', dismissals.DEFAULT_DAYS)} days.</small> <span id="queue-notice" role="status"></span></p>
+<p><label><input id="show-handled" type="checkbox"> Show handled and snoozed</label> · <label><input id="show-dismissed" type="checkbox"> Dismissed (<span id="dismissed-count">{sum(1 for p in ordered if (p['platform'], p['url']) in dismissed)}</span>)</label> · <label><input id="show-snoozed" type="checkbox"> Snoozed (<span id="snoozed-count">{sum(1 for person in groups if person in snoozed)}</span>)</label> · <label><input id="show-suggestions" type="checkbox"> Show suggested replies</label> · {outreach_queue.TAG_TOGGLE} <small>Handled and 24-hour snoozes are saved in this browser only; snoozed people are hidden on every device until the snooze ends. Dismiss holds on every device for {result.get('dismiss_days', dismissals.DEFAULT_DAYS)} days.</small> <span id="queue-notice" role="status"></span></p>
 {not_connected_section(result.get('not_connected', []))}<h2>Posts</h2><p>{len(ordered)} collected posts, grouped by person. People are ordered by their newest collected post. Post dates: {escape(display_zone)}. Coverage varies by network.</p><p>{escape(recent_status)}</p>
 <div role="group" aria-label="Filter by network">{filters}</div><p><label><input id="highlights-only" type="checkbox"> Highlights only</label></p>
 <p id="no-visible-posts" hidden>No posts match these filters.</p>{''.join(blocks)}{trends_html}
@@ -520,6 +525,8 @@ def main(argv=None):
                             CREATE TABLE IF NOT EXISTS post_context (platform TEXT, url TEXT, context TEXT, PRIMARY KEY(platform,url));''')
         dismissals.prune(db, now, args.dismiss_days)  # before the flags open their uncommitted transaction
         dismissed = dismissals.listed(db)
+        snoozes.prune(db, now)
+        snoozed = snoozes.active(db, now)
         people = known_people(graph, {graph_store.norm(n) for n in args.self_name})
         flags = (flag_contacts(graph, db, args.state, lw.load(args.review), lw.load(args.decisions) if args.decisions.is_file() else {}, args.self_name, now,
                                args.display_timezone, args.new_days) if flags_wanted else ([], [], lambda: None))
@@ -581,7 +588,7 @@ def main(argv=None):
     with (closing(judge.open_cache(args.judgment_cache) if stats is not None else read_db(args.judgment_cache))
           if args.judgment_cache else nullcontext()) as cache:
         for post in reversed(history) if stats is not None else history:
-            if (post['platform'], post['url']) in dismissed:
+            if (post['platform'], post['url']) in dismissed or post['person'] in snoozed:
                 continue  # never a highlight, a catch-up item or an email line; the dashboard still carries it, hidden
             older = lw.stamp(post['at']) < now - FRESH
             sampled_directly = (post['platform'],post['url']) in profile_urls
@@ -620,7 +627,7 @@ def main(argv=None):
         for item in cards:
             item['route'] = routes.get(item['person'])
     if args.dashboard:
-        view = {**result, 'collected_posts': history, 'routes': routes, 'dismissed': dismissed, 'dismiss_days': args.dismiss_days}
+        view = {**result, 'collected_posts': history, 'routes': routes, 'dismissed': dismissed, 'snoozed': snoozed, 'dismiss_days': args.dismiss_days}
         page = dashboard(view, len({person for person, _ in people.values()}), fresh_history, args.display_timezone)
         repair_file = args.state.with_name('text-repairs.json')
         if repair_file.is_file():
