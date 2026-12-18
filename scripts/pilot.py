@@ -417,7 +417,7 @@ def dashboard(result, matched_people, fresh_history, display_zone=DEFAULT_DISPLA
         until = f' data-snoozed-until="{escape(snoozed[person], quote=True)}"' if person in snoozed else ''
         blocks.append(f'<section data-person-posts data-person="{escape(person, quote=True)}" data-person-name="{escape(rows[0]["name"], quote=True)}"{until}>'
                       f'<header><h3>{escape(rows[0]["name"])}</h3>'
-                      f'<p data-fold-bar>{folds} <button type="button" data-fold-all aria-expanded="true">Collapse all</button></p>'
+                      f'<p data-fold-bar><button type="button" data-fold-all aria-expanded="true">Collapse all</button> {folds}</p>'
                       f'{outreach_queue.PERSON_CONTROLS}'
                       f'{name_note}{outreach_queue.contact_links(routes.get(person))}</header>'
                       f'{"".join(map(card, rows, overflow))}{more}</section>')

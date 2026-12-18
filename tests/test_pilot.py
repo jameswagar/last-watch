@@ -433,6 +433,17 @@ class Pilot(unittest.TestCase):
         self.assertRegex(header, r'data-fold-network="facebook"[^>]*aria-expanded="true"[^>]*>[^<]*Facebook[^<]*1')
         self.assertIn('position:sticky', html)
 
+    def test_collapse_all_comes_first_in_the_fold_bar_so_it_stays_put(self):
+        def post(platform, day):
+            return dict(person='ada', name='Ada Example', platform=platform, at=f'2026-12-{day:02d}T12:00:00Z',
+                        text=f'Post {platform} {day}', url=f'https://example.com/{platform}/{day}')
+        result = dict(generated_at=NOW, items=[], catch_up=[], coverage={}, trending_status='No news.',
+                      collected_posts=[post('linkedin', 10), post('facebook', 8), post('x', 7)])
+        html = pilot.dashboard(result, 1, [])
+        bar = html.split('<p data-fold-bar>')[1].split('</p>')[0]
+        self.assertTrue(bar.startswith('<button type="button" data-fold-all'), bar)
+        self.assertEqual(bar.count('data-fold-all'), 1)
+
     def test_linkedin_posts_without_permalinks_are_labelled_as_the_activity_page(self):
         base = 'https://www.linkedin.com/in/ada-example-1/recent-activity/all/'
         posts = [dict(person='ada', name='Ada Example', platform='linkedin', at='2026-12-10T12:00:00Z', text='One', url=base + '#lw-a'),
