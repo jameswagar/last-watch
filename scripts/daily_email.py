@@ -14,6 +14,7 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 from last_watch import stamp
@@ -58,8 +59,16 @@ def load_result(path, since):
     return result
 
 
+def paper_link(url):
+    """The dashboard link opening the paper edition, keeping any other query parameters."""
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != 'edition']
+    query.append(('edition', 'paper'))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+
 def message(result, dashboard):
-    lines = [f'Last Watch dashboard: {dashboard}', '', 'Important updates']
+    lines = [f'Last Watch dashboard: {paper_link(dashboard)}', '', 'Important updates']
     if not result['items']:
         lines.append('No qualifying updates in the sources successfully checked.')
     for p in result['items']:

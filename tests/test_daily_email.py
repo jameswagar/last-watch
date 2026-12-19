@@ -44,8 +44,16 @@ DASH = 'https://dashboard.example/'
 
 
 class Message(unittest.TestCase):
-    def test_the_dashboard_link_is_the_one_configured(self):
-        self.assertTrue(daily_email.message(RESULT, DASH).startswith('Last Watch dashboard: https://dashboard.example/\n'))
+    def test_the_dashboard_link_opens_the_paper_edition(self):
+        self.assertTrue(daily_email.message(RESULT, DASH).startswith('Last Watch dashboard: https://dashboard.example/?edition=paper\n'))
+
+    def test_the_paper_link_keeps_existing_query_parameters(self):
+        text = daily_email.message(RESULT, 'https://dashboard.example/?view=feed')
+        self.assertTrue(text.startswith('Last Watch dashboard: https://dashboard.example/?view=feed&edition=paper\n'))
+
+    def test_the_paper_link_replaces_a_different_edition(self):
+        text = daily_email.message(RESULT, 'https://dashboard.example/?edition=classic')
+        self.assertTrue(text.startswith('Last Watch dashboard: https://dashboard.example/?edition=paper\n'))
 
     def test_coverage_comes_from_the_run_not_fixed_text(self):
         text = daily_email.message(RESULT, DASH)
