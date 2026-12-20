@@ -101,6 +101,14 @@ class Queue(Env):
         self.assertEqual(self.q(people, db), ['b', 'd', 'a', 'c'])
         self.assertEqual(self.q(people, db, cap=2), ['b', 'd'])
 
+    def test_queue_excludes_dismissed_and_calendar_only_people(self):
+        people = [person('a', 'Ann Dismissed'), person('b', 'Bob Calendar', last_contact=None),
+                  person('c', 'Cy Eligible')]
+        db = graph(people)
+        with db:
+            db.execute("INSERT INTO matching_dismissal VALUES ('ann dismissed')")
+        self.assertEqual(self.q(people, db), ['c'])
+
     def test_window_skip_self_and_uncertain(self):
         people = [person('a', 'Ann Old', '2010-01-01'), person('b', 'Bob New'), person('c', 'Cy Skip'),
                   person('d', 'Di Self'), person('e', 'Ed Unsure', identity_uncertain=True), person('f', 'Fay Nodate', None)]

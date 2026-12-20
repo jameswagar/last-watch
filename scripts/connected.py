@@ -16,8 +16,26 @@ def connected_norms(graph):
     return {norm for _, norm in _linked(graph)}
 
 
+def dismissed_norms(graph):
+    if not graph.execute("SELECT 1 FROM sqlite_master WHERE name='matching_dismissal' AND type='table'").fetchone():
+        return set()
+    return {norm for norm, in graph.execute('SELECT contact_norm FROM matching_dismissal')}
+
+
+def has_direct_contact(person):
+    """Ranked direct rows require messages in both directions and have a last_contact date."""
+    return bool(person.get('last_contact'))
+
+
+def matching_norms(graph, review):
+    direct = {p['id']: g.norm(p['name']) for p in review.get('people', []) if has_direct_contact(p)}
+    aliases = {norm for cid, norm in graph.execute("SELECT id, norm FROM contact WHERE source='ranked'")
+               if cid.split(':', 1)[0] in direct}
+    return set(direct.values()) | aliases
+
+
 def not_connected(graph, review, decisions, self_names=frozenset()):
-    skip = {g.norm(n) for n in self_names}
+    skip = {g.norm(n) for n in self_names} | dismissed_norms(graph)
     rows = _linked(graph)
     have = {norm for _, norm in rows}
     ids = {cid for cid, _ in rows}
@@ -26,7 +44,7 @@ def not_connected(graph, review, decisions, self_names=frozenset()):
     out = []
     for p in review.get('people', []):
         norm = g.norm(p['name'])
-        if not p.get('first_contact') or decisions.get(p['id']) == 'skip' or norm in skip or norm in have or p['id'] in ids:
+        if not has_direct_contact(p) or not p.get('first_contact') or decisions.get(p['id']) == 'skip' or norm in skip or norm in have or p['id'] in ids:
             continue
         out.append({'id': p['id'], 'name': p['name'], 'norm': norm,
                     'first_contact': p['first_contact'], 'last_contact': p.get('last_contact')})

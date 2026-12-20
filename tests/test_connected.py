@@ -21,7 +21,7 @@ def graph(contacts, conns):
 
 
 def person(i, name, first, last=None, **kw):
-    return {'id': i, 'name': name, 'first_contact': first, 'last_contact': last, **kw}
+    return {'id': i, 'name': name, 'first_contact': first, 'last_contact': last or first, **kw}
 
 
 class Connected(unittest.TestCase):
@@ -60,7 +60,7 @@ class Connected(unittest.TestCase):
             out = connected.not_connected(db, review, {'3': 'skip', '6': 'later'}, frozenset({'Jay  Self'}))
             self.assertEqual([p['name'] for p in out], ['New Person', 'Later One', 'Older Person'])
             self.assertEqual(out[0], {'id': '2', 'name': 'New Person', 'norm': 'new person',
-                                      'first_contact': '2026-12-01', 'last_contact': None})
+                                      'first_contact': '2026-12-01', 'last_contact': '2026-12-01'})
 
     def test_is_new_uses_cutoff(self):
         self.assertTrue(connected.is_new({'first_contact': '2026-11-17'}, date(2026, 12, 16), 30))

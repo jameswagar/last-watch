@@ -224,6 +224,38 @@ class Discovery(unittest.TestCase):
                 server.shutdown()
                 t.join()
 
+    def test_dismiss_person_hides_all_suggestions_and_can_be_undone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seeded(tmp)
+
+            def go(call, auth, origin):
+                _, html = call('GET', '/matching', auth)
+                self.assertIn('Dismiss person', html)
+                token = re.search('name="token" value="([^"]+)"', html)[1]
+                headers = {**auth, 'Content-Type': 'application/x-www-form-urlencoded', 'Origin': origin}
+                for action, count in [('dismiss_person', 1), ('restore_person', 3)]:
+                    body = urlencode(dict(token=token, action=action, contact='jane doe', view='suggested'))
+                    self.assertEqual(call('POST', '/matching', headers, body)[0], 303)
+                    self.assertIn(f'Suggested accounts ({count})', call('GET', '/matching', auth)[1])
+                    self.assertEqual('Jane Doe' in call('GET', '/matching?view=unconnected', auth)[1], count == 3)
+                self.assertFalse((Path(tmp) / 'Pilot/watch-decisions.json').exists())
+            self.run_server(tmp, go)
+
+    def test_calendar_only_contact_is_not_a_matching_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seeded(tmp)
+            review = Path(tmp) / 'Review/relationship-review.json'
+            doc = json.loads(review.read_text())
+            person = doc['people'][0]
+            del person['last_contact']
+            person.update(meetings=2, direct_months=0)
+            review.write_text(json.dumps(doc))
+
+            def go(call, auth, origin):
+                self.assertIn('Suggested accounts (1)', call('GET', '/matching', auth)[1])
+                self.assertNotIn('Jane Doe', call('GET', '/matching?view=unconnected', auth)[1])
+            self.run_server(tmp, go)
+
     def test_suggestion_confirm_over_http_sets_watch(self):
         with tempfile.TemporaryDirectory() as tmp:
             graph = seeded(tmp)

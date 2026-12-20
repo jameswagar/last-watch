@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS suggestion (
   handle TEXT NOT NULL, display_name TEXT NOT NULL, bio TEXT NOT NULL,
   method TEXT NOT NULL CHECK(method IN ('bio_link','same_username','name_search','same_name_connection')),
   evidence TEXT NOT NULL, found_at TEXT NOT NULL, PRIMARY KEY (platform, account, contact_norm));
+CREATE TABLE IF NOT EXISTS matching_dismissal (contact_norm TEXT PRIMARY KEY NOT NULL);
 CREATE TABLE IF NOT EXISTS lookup (
   platform TEXT NOT NULL, contact_norm TEXT NOT NULL, looked_at TEXT NOT NULL,
   outcome TEXT NOT NULL, PRIMARY KEY (platform, contact_norm));
@@ -161,7 +162,7 @@ def identity_overrides(db):
 def rename_norm(db, old, new):
     """Move every per-person record from one normalized name to another (a rename or correction). Call inside a transaction."""
     db.execute('UPDATE OR IGNORE identity_override SET contact_norm=? WHERE contact_norm=?', (new, old))
-    for table in ('suggestion', 'lookup'):  # derived records: a clash with the new name keeps the new name's row
+    for table in ('suggestion', 'lookup', 'matching_dismissal'):  # derived records: a clash with the new name keeps the new name's row
         db.execute(f'UPDATE OR IGNORE {table} SET contact_norm=? WHERE contact_norm=?', (new, old))
         db.execute(f'DELETE FROM {table} WHERE contact_norm=?', (old,))
 

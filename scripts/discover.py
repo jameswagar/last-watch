@@ -101,13 +101,13 @@ def queue(graph, review, decisions, platform, self_names=frozenset(), cap=DEFAUL
     today = today or date.today()
     cutoff = (today - timedelta(days=window_weeks * 7)).isoformat()
     recent = (today - timedelta(days=recheck_days)).isoformat()
-    skip = {g.norm(n) for n in self_names}
+    skip = {g.norm(n) for n in self_names} | connected.dismissed_norms(graph)
     unconnected = {p['id'] for p in connected.not_connected(graph, review, decisions, self_names)}
     looked = dict(graph.execute('SELECT contact_norm, looked_at FROM lookup WHERE platform=?', (platform,)))
     rows = []
     for i, p in enumerate(review.get('people', [])):
         norm = g.norm(p['name'])
-        if (not p.get('first_contact') or p['first_contact'] < cutoff or decisions.get(p['id']) == 'skip'
+        if (not connected.has_direct_contact(p) or not p.get('first_contact') or p['first_contact'] < cutoff or decisions.get(p['id']) == 'skip'
                 or norm in skip or p.get('identity_uncertain') or looked.get(norm, '')[:10] >= recent
                 or _confirmed(graph, p, platform) or _all_rejected(graph, norm, platform)):
             continue

@@ -35,7 +35,7 @@ REFRESH_PATHS = (REFRESH, '/refresh')
 SNOOZE = PATH + '/snooze'
 SNOOZE_PATHS = (SNOOZE, '/snooze')
 ROOT = Path(__file__).resolve().parents[1]
-VIEWS = ('suggested','unconnected','pending','confirm','reject','names','settings')
+VIEWS = ('suggested','unconnected','pending','confirm','reject','names','settings','dismissed')
 
 
 EVIDENCE = {
@@ -118,13 +118,26 @@ def names_section(db, token, fixes):
             + form + (rows or '<p>No corrections yet.</p>'))
 
 
-def unconnected_people(db, data, self_names):
+def read_review(data):
+    path = data / 'Review/relationship-review.json'
+    return json.loads(path.read_text()) if path.is_file() else None
+
+
+def person_form(norm, token, view, restore=False):
+    action, label = ('restore_person', 'Restore person') if restore else ('dismiss_person', 'Dismiss person')
+    fields = ''.join(f'<input type="hidden" name="{key}" value="{e(value)}">'
+                     for key, value in (('token', token), ('view', view), ('contact', norm)))
+    return f'<form method="post" action="{PATH}">{fields}<button name="action" value="{action}">{label}</button></form>'
+
+
+def unconnected_people(db, data, self_names, review=None):
     """Ranked people with no connection on any network, newest first contact first; None before the first relationship audit."""
-    review = data / 'Review/relationship-review.json'
-    if not review.is_file():
+    if review is None:
+        review = read_review(data)
+    if review is None:
         return None
     decisions = data / 'Pilot/watch-decisions.json'
-    return connected.not_connected(db, json.loads(review.read_text()), json.loads(decisions.read_text()) if decisions.is_file() else {}, self_names)
+    return connected.not_connected(db, review, json.loads(decisions.read_text()) if decisions.is_file() else {}, self_names)
 
 
 def suggestion_card(s, token, view):
@@ -142,39 +155,48 @@ def suggestion_card(s, token, view):
             '<button name="decision" value="reject">Not them</button></div></form></article>')
 
 
-def suggestions_section(db, token, view='suggested'):
+def suggestions_section(db, token, suggestions, view='suggested'):
     names = {n: c for n, c in db.execute("SELECT norm, MIN(name) FROM contact GROUP BY norm")}
     by_person = {}
-    for s in discovery.pending(db):
+    for s in suggestions:
         by_person.setdefault(s['contact_norm'], []).append(s)
-    cards = ''.join(f'<section><h3>{e(names.get(n, n))}</h3>' + ''.join(suggestion_card(s, token, view) for s in found) + '</section>'
+    cards = ''.join(f'<section><h3>{e(names.get(n, n))}</h3>' + person_form(n, token, view) + ''.join(suggestion_card(s, token, view) for s in found) + '</section>'
                     for n, found in by_person.items())
     return cards or '<p>No suggested accounts.</p>'
 
 
-def not_connected_section(db, token, people):
+def not_connected_section(token, people, suggestions):
     if people is None:
         return '<p>No people list yet. It appears after the first weekly relationship audit.</p>'
     by_person = {}
-    for s in discovery.pending(db):
+    for s in suggestions:
         by_person.setdefault(s['contact_norm'], []).append(s)
     out = []
     for p in people:
         found = by_person.get(p['norm'])
         body = ''.join(suggestion_card(s, token, 'unconnected') for s in found) if found else '<p class="muted">Nothing found yet.</p>'
-        out.append(f'<section><h3>{e(p["name"])}</h3><p class="muted">First contact {e(p["first_contact"])}</p>{body}</section>')
+        out.append(f'<section><h3>{e(p["name"])}</h3><p class="muted">First contact {e(p["first_contact"])}</p>{person_form(p["norm"], token, "unconnected")}{body}</section>')
     return ''.join(out) or '<p>Everyone you talk to is connected somewhere.</p>'
 
 
-def page(db, token='', section='pending', saved=False, active=frozenset(), people=None, settings_html='', warning='', look=('classic', '1')):
+def matching_filter(db, review, dismissed):
+    eligible = None if review is None else connected.matching_norms(db, review)
+    return lambda norm: norm not in dismissed and (eligible is None or norm in eligible)
+
+
+def page(db, token='', section='pending', saved=False, active=frozenset(), people=None, settings_html='', warning='', look=('classic', '1'), review=None):
     """One Matching view, wearing `look` = (edition, text size) from reading_edition.prefs."""
-    records = rows(db, active)
+    dismissed = connected.dismissed_norms(db)
+    eligible = matching_filter(db, review, dismissed)
+    suggestions = [s for s in discovery.pending(db) if eligible(s['contact_norm'])]
+    records = [r for r in rows(db, active) if r[3] != 'pending' or eligible(r[2])]
     fixes = corrections.listing(db)
     tabs = [('pending','Needs review'),('confirm','Confirmed'),('reject','Not a match')]
     tab = lambda k, label: f'<a href="{PATH}?view={k}"'+(' aria-current="page"' if k==section else '')+f'>{label}</a>'
-    nav = (tab('suggested', f'Suggested accounts ({len(discovery.pending(db))})') + ' '
+    nav = (tab('suggested', f'Suggested accounts ({len(suggestions)})') + ' '
            + tab('unconnected', f'Not yet connected ({len(people) if people is not None else 0})') + ' '
            + ' '.join(tab(k, f'{label} ({sum(r[3]==k for r in records)})') for k,label in tabs))
+    nav += ' ' + tab('dismissed', f'Dismissed people ({len(dismissed)})')
     nav += f' <a href="{PATH}?view=names"'+(' aria-current="page"' if section=='names' else '')+f'>Name corrections ({len(fixes)})</a>'
     nav += f' <a href="{PATH}?view=settings"'+(' aria-current="page"' if section=='settings' else '')+'>Settings</a>'
     cards = []
@@ -193,15 +215,21 @@ def page(db, token='', section='pending', saved=False, active=frozenset(), peopl
         cards.append(f'<article><small>{e(network_name(site))} · {e(relation or "not in latest snapshot")}</small><dl>'
                      f'<div><dt>Your contact</dt><dd>{e(contact)}</dd></div><div><dt>Social profile</dt><dd>{link}</dd></div></dl>'
                      f'<p class="muted">{e(evidence)}<br>Contact source: {e(sources or "not in current graph")} · Social snapshot: {e((observed or "unknown")[:10])}</p>'
-                     f'<form method="post" action="{PATH}">{hidden}{name}<div>{actions}</div></form></article>')
+                     f'<form method="post" action="{PATH}">{hidden}{name}<div>{actions}</div></form>'
+                     f'{person_form(norm, token, section) if section == "pending" else ""}</article>')
     notice = ('<p role="status">Saved.</p>' if saved else '') + (f'<p class="error" role="alert">{e(warning)}</p>' if warning else '')
     content = ''.join(cards) or '<p>No pairs in this view.</p>'
     if section == 'names':
         content = names_section(db, token, fixes)
     elif section == 'suggested':
-        content = suggestions_section(db, token)
+        content = suggestions_section(db, token, suggestions)
     elif section == 'unconnected':
-        content = not_connected_section(db, token, people)
+        content = not_connected_section(token, people, suggestions)
+    elif section == 'dismissed':
+        names = dict(db.execute('SELECT norm, MIN(name) FROM contact GROUP BY norm'))
+        content = ''.join(f'<article><h3>{e(names.get(norm, norm))}</h3>'
+                          f'{person_form(norm, token, section, restore=True)}</article>'
+                          for norm in sorted(dismissed)) or '<p>No dismissed people.</p>'
     elif section == 'settings':
         content = settings_html
     html_class, body_class = reading_edition.classes(*look)
@@ -409,8 +437,9 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
                 settings_html = settings_view.form(texts, errors, token, PATH) + self.recent()
             names, warning = self.names()
             with closing(sqlite3.connect(graph.resolve().as_uri()+'?mode=ro', uri=True)) as db:
-                people = unconnected_people(db, data, names)
-                self.respond(status,page(db,token,section,saved,active_accounts(history),people,settings_html or '',warning,(edition, size)),cookies=cookies)
+                review = read_review(data)
+                people = unconnected_people(db, data, names, review)
+                self.respond(status,page(db,token,section,saved,active_accounts(history),people,settings_html or '',warning,(edition, size),review),cookies=cookies)
 
         def recent(self):
             try:
@@ -481,7 +510,11 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
                 if size > 4096 or len(data) > 10:
                     raise ValueError()
                 data = {k: v for k, v in data.items() if v != ['']}  # other forms never relied on blank fields
-                if action in ('correct','remove'):
+                if action in ('dismiss_person', 'restore_person'):
+                    person_norm = data['contact'][0]
+                    if person_norm != g.norm(person_norm) or len(person_norm) > 240:
+                        raise ValueError()
+                elif action in ('correct','remove'):
                     key = None
                     decision = ''
                 else:
@@ -495,10 +528,23 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
                 return self.respond(409,'A refresh is in progress. Wait for it to finish, then return and retry.')
             try:
                 with closing(g.connect(graph)) as db:
-                    if action == 'correct':
+                    if action in ('dismiss_person', 'restore_person'):
+                        with db:
+                            if action == 'dismiss_person':
+                                review = read_review(graph.parent) or {}
+                                known = db.execute('SELECT 1 FROM contact WHERE norm=?', (person_norm,)).fetchone()
+                                if not known and not any(g.norm(p['name']) == person_norm for p in review.get('people', [])):
+                                    raise ValueError('This person is no longer available.')
+                                db.execute('INSERT OR IGNORE INTO matching_dismissal VALUES (?)', (person_norm,))
+                            else:
+                                db.execute('DELETE FROM matching_dismissal WHERE contact_norm=?', (person_norm,))
+                    elif action == 'correct':
                         corrections.apply(db,data['wrong'][0],data['right'][0],corrections.review_path(graph))
                     elif action == 'remove':
                         corrections.remove(db,data['from'][0])
+                    elif decision != 'undo' and not matching_filter(
+                            db, read_review(graph.parent), connected.dismissed_norms(db))(key[2]):
+                        raise ValueError('This person is no longer eligible for matching.')
                     elif action == 'suggest':
                         if decision == 'confirm':
                             discovery.confirm(db,decisions_path,key[2],key[0],key[1])
@@ -515,7 +561,7 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
             finally:
                 drop_lock(lock)
             section = data.get('view',['pending'])[0]
-            self.respond(303,location=f'{PATH}?saved=1&view='+quote(section if section in ('suggested','unconnected','confirm','reject') else 'pending'))
+            self.respond(303,location=f'{PATH}?saved=1&view='+quote(section if section in ('suggested','unconnected','confirm','reject','dismissed') else 'pending'))
 
     return Handler
 
