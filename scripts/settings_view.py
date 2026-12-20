@@ -1,12 +1,16 @@
 """The Settings tab in Matching: form, review of changes, recent changes. HTML only; settings.py owns the values."""
+from contextlib import closing
 from datetime import datetime
 from html import escape as e
 import json
+import sqlite3
+
+import relationship_extract as beeper
 
 import settings
 
 ACTIONS = ('settings_review', 'settings_save', 'settings_undo')
-LONG = ('names', 'emails', 'dirs', 'hosts', 'channels', 'gmail')
+LONG = settings.LISTS + ('channels', 'gmail')
 STYLE = ('fieldset{border:1px solid GrayText;border-radius:.55rem;margin:1rem 0;padding:.5rem 1rem}'
          'fieldset label{display:block;margin:.8rem 0 .2rem;font-weight:600}fieldset small{display:block}'
          'textarea,select,fieldset input{font:inherit;width:100%;max-width:36rem;box-sizing:border-box}'
@@ -78,6 +82,26 @@ def form(texts, errors, token, path, notice=''):
             f'<form method="post" action="{e(path)}"><input type="hidden" name="token" value="{e(token)}">'
             f'<input type="hidden" name="action" value="settings_review">{"".join(groups)}'
             f'<div><button>Review changes</button></div></form>')
+
+
+def beeper_accounts(texts):
+    """List local account selectors in the owner-only Settings view."""
+    index = texts.get('beeper_index')
+    if not index:
+        return ''
+    try:
+        with closing(beeper.db(index)) as db:
+            platforms = beeper.beeper_platforms(db)
+            accounts = {account for account, in db.execute(
+                "SELECT DISTINCT accountID FROM threads WHERE accountID IS NOT NULL AND accountID <> ''")}
+        rows = sorted((beeper.beeper_service(account, platforms.get(account)), account)
+                      for account in accounts | set(platforms) if account and not account.startswith('$'))
+    except (OSError, sqlite3.Error, SystemExit):
+        return '<p>Could not read the local Beeper account list.</p>'
+    if not rows:
+        return ''
+    entries = ''.join(f'<li>{e(service)} · <code>account:{e(account)}</code></li>' for service, account in rows)
+    return f'<details><summary>Local Beeper account IDs</summary><ul>{entries}</ul></details>'
 
 
 def review(changes, values, base, token, path):

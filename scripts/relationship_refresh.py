@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -47,20 +48,26 @@ def atomic_write(path, text):
     os.replace(tmp, path)
 
 
-def run_remote(host, start, end, timeout=900):
+def run_remote(host, start, end, timeout=900, exclusions=()):
     """Run the self-contained extractor on another Mac over ssh and return its dataset."""
     script = (HERE / 'relationship_extract.py').read_text()
-    proc = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', host, f'python3 - {start} {end}'],
+    command = ['python3', '-', str(start), str(end)]
+    for selector in exclusions:
+        command.extend(('--exclude-beeper', selector))
+    proc = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', host, shlex.join(command)],
                           input=script, capture_output=True, text=True, timeout=timeout)
     if proc.returncode:
         raise RuntimeError((proc.stderr.strip().splitlines() or [f'ssh exited {proc.returncode}'])[-1])
     return json.loads(proc.stdout)
 
 
-def collect_remote(host, start, end, cache_dir, max_cache_days, runner=None, now=None, attempts=3, pause=20, sleep=time.sleep):
+def collect_remote(host, start, end, cache_dir, max_cache_days, runner=None, now=None, attempts=3, pause=20, sleep=time.sleep, exclusions=()):
     """Return (dataset, note). Retries a flaky link, then falls back to a recent cached extract; never to an old one."""
-    runner = runner or run_remote
-    cache = Path(cache_dir) / f'extract-{host}.json'
+    if runner is None:
+        def runner(host, start, end):
+            return run_remote(host, start, end, exclusions=exclusions)
+    suffix = '-' + extractor.digest(*sorted(set(exclusions))) if exclusions else ''
+    cache = Path(cache_dir) / f'extract-{host}{suffix}.json'
     now = now if now is not None else time.time()
     try:
         for attempt in range(attempts):
@@ -175,14 +182,14 @@ def compute(a, now=None):
     own = set(a.own)
     godwit = None if a.no_godwit else (str(a.godwit_db) if a.godwit_db else 'Godwit/godwit.db')
     datasets, notes = [extractor.extract(start, end, str(a.beeper_index) if a.beeper_index else 'BeeperTexts/index.db',
-                                         godwit)], []
+                                         godwit, a.exclude_beeper)], []
     hosts = [datasets[0]['host']]
     for data in collect_gmail([(Path(h), acct) for h, acct in a.gmail], start, end, own, a.calendar_python,
                               a.data / 'Review/audit-cache'):
         datasets.append(data)
         hosts.append(data['host'])
     for host in a.remote:
-        data, note = collect_remote(host, start, end, a.data / 'Review/audit-cache', a.max_cache_days)
+        data, note = collect_remote(host, start, end, a.data / 'Review/audit-cache', a.max_cache_days, exclusions=a.exclude_beeper)
         datasets.append(data)
         hosts.append(data['host'])
         if note:
@@ -263,7 +270,7 @@ def report(a, result, new_rows):
 
 SETTINGS = {  # option -> setting; an option left off the command line takes the settings file's value
     'window_weeks': 'contact_window_weeks', 'own': 'own_addresses', 'self_name': 'self_names',
-    'beeper_index': ('beeper_index', lambda v: Path(v) if v else None), 'no_godwit': ('godwit', lambda v: not v),
+    'exclude_beeper': 'beeper_exclusions', 'beeper_index': ('beeper_index', lambda v: Path(v) if v else None), 'no_godwit': ('godwit', lambda v: not v),
     'gmail': ('gmail_identities', lambda v: [[c['home'], c['address']] for c in v]), 'remote': 'remote_hosts',
     'calendar': ('calendar_required', lambda v: [Path(x) for x in v]),
     'calendar_optional': ('calendar_optional', lambda v: [Path(x) for x in v]),
@@ -277,6 +284,7 @@ def parse(argv=None):
     p.add_argument('--own', action='append', help='Own mail/calendar address (repeat)')
     p.add_argument('--self-name', action='append', help='Your own name as it appears in contacts; never listed (repeat)')
     p.add_argument('--beeper-index', type=Path)
+    p.add_argument('--exclude-beeper', action='append')
     p.add_argument('--godwit-db', type=Path)
     p.add_argument('--no-godwit', action='store_true', help='Skip local Godwit mail (use --gmail instead)')
     p.add_argument('--gmail', nargs=2, action='append', metavar=('HERMES_HOME', 'ACCOUNT'),
@@ -290,6 +298,10 @@ def parse(argv=None):
     settings.bind(p, SETTINGS)
     a = p.parse_args(argv)
     settings.resolve(p, a, a.data, SETTINGS)
+    try:
+        extractor.beeper_exclusions(a.exclude_beeper)
+    except ValueError as exc:
+        p.error(str(exc))
     if not a.own:
         p.error('at least one --own address is required (or set Your email addresses in Settings)')
     if not a.calendar:

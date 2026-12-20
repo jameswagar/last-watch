@@ -59,6 +59,8 @@ FIELDS = dict((
     _f('discover_cap', 'Discovery', 'People looked up per network per week', 'int', 50, 'Upper bound on lookups per network each run.', 1, 200),
     _f('discover_recheck_days', 'Discovery', 'Recheck someone after', 'int', 28, 'Days before a person is looked up again on a network.', 7, 365),
     _f('discover_pause_seconds', 'Discovery', 'Pause between browser lookups', 'int', 20, 'Seconds between lookups, plus up to 10 s of jitter.', 10, 120),
+    _f('beeper_exclusions', 'Sources (advanced)', 'Exclude Beeper services or accounts', 'beeper_exclusions', [],
+       'One per line. Use service:Discord for all Discord accounts or account: followed by the exact Beeper account ID for one line.'),
     _f('beeper_index', 'Sources (advanced)', 'Beeper index', 'file', '', 'Path to BeeperTexts/index.db.'),
     _f('gmail_identities', 'Sources (advanced)', 'Gmail identities', 'gmail', [], 'One per line: address = Hermes home folder with Gmail access.'),
     _f('calendar_required', 'Sources (advanced)', 'Calendars (required)', 'dirs', [], 'Hermes home folders whose calendar must be read. One per line.'),
@@ -118,6 +120,9 @@ def _check(f, v):
     elif k == 'names':
         if not all(NAME.fullmatch(x) for x in _strings(v)):
             raise ValueError('each name must be one line, up to 120 characters, without < or >')
+    elif k == 'beeper_exclusions':
+        from relationship_extract import beeper_exclusions
+        beeper_exclusions(_strings(v))
     elif k == 'emails':
         bad = [x for x in _strings(v) if not ADDRESS.fullmatch(x)]
         if bad:
@@ -254,7 +259,7 @@ def resolve(parser, args, data, mapping):
     return args
 
 
-LISTS = ('names', 'emails', 'dirs', 'hosts')
+LISTS = ('names', 'emails', 'dirs', 'hosts', 'beeper_exclusions')
 
 
 def to_text(f, v):

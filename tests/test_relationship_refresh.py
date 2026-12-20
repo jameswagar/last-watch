@@ -225,7 +225,7 @@ class PublishTest(unittest.TestCase):
     def test_google_mail_replaces_godwit_and_adds_people_who_only_mail_can_see(self):
         seen = {}
 
-        def fake_extract(start, end, beeper, godwit):
+        def fake_extract(start, end, beeper, godwit, exclusions):
             seen['godwit'] = godwit
             return dataset('host-a', self.people)
         mail = dataset('gmail:me@example.com', {'email:zed@example.com': (['Zed Mailonly'], ['email:zed@example.com'])})

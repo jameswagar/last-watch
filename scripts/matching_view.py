@@ -152,10 +152,12 @@ def read_review(data):
     return json.loads(path.read_text()) if path.is_file() else None
 
 
-def person_form(norm, token, view, restore=False):
+def person_form(norm, token, view, restore=False, return_to=""):
     action, label = ('restore_person', 'Restore person') if restore else ('dismiss_person', 'Dismiss person')
     fields = ''.join(f'<input type="hidden" name="{key}" value="{e(value)}">'
                      for key, value in (('token', token), ('view', view), ('contact', norm)))
+    if return_to:
+        fields += f'<input type="hidden" name="return_to" value="{e(return_to)}">'
     return f'<form method="post" action="{PATH}">{fields}<button name="action" value="{action}">{label}</button></form>'
 
 
@@ -227,13 +229,15 @@ def not_connected_section(token, people, suggestions, contacts):
     for s in suggestions:
         by_person.setdefault(s['contact_norm'], []).append(s)
     out = []
-    for p in people:
+    for i, p in enumerate(people):
+        neighbor = people[i + 1] if i + 1 < len(people) else people[i - 1] if i else None
+        return_to = f'person-{neighbor["id"]}' if neighbor else ''
         found = by_person.get(p['norm'])
         body = ''.join(suggestion_card(s, token, 'unconnected') for s in found) if found else '<p class="muted">Nothing found yet.</p>'
         person = contacts.get(p['norm'], p)
         name = contact_name(p['name'], person)
-        out.append(f'<section><h3>{name}</h3>{contact_context(person)}'
-                   f'{person_form(p["norm"], token, "unconnected")}{body}</section>')
+        out.append(f'<section id="person-{e(p["id"])}"><h3>{name}</h3>{contact_context(person)}'
+                   f'{person_form(p["norm"], token, "unconnected", return_to=return_to)}{body}</section>')
     return ''.join(out) or '<p>Everyone you talk to is connected somewhere.</p>'
 
 
@@ -510,7 +514,7 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
             edition, size, cookies = reading_edition.prefs(self.headers.get('Cookie'), query or {})
             if section == 'settings' and settings_html is None:
                 texts, errors = settings_view.current_texts(data)
-                settings_html = settings_view.form(texts, errors, token, PATH) + self.recent()
+                settings_html = settings_view.form(texts, errors, token, PATH) + settings_view.beeper_accounts(texts) + self.recent()
             names, warning = self.names()
             with closing(sqlite3.connect(graph.resolve().as_uri()+'?mode=ro', uri=True)) as db:
                 review = read_review(data)
@@ -640,7 +644,10 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
             finally:
                 drop_lock(lock)
             section = data.get('view',['pending'])[0]
-            self.respond(303,location=f'{PATH}?saved=1&view='+quote(section if section in ('suggested','unconnected','confirm','reject','dismissed') else 'pending'))
+            section = section if section in ('suggested', 'unconnected', 'confirm', 'reject', 'dismissed') else 'pending'
+            target = data.get('return_to', [''])[0]
+            fragment = '#' + quote(target, safe='') if section == 'unconnected' and action == 'dismiss_person' and target.startswith('person-') else ''
+            self.respond(303, location=f'{PATH}?saved=1&view={section}{fragment}')
 
     return Handler
 

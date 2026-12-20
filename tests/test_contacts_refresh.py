@@ -12,6 +12,7 @@ import graph_store as g
 
 def beeper(path, rows):
     with closing(sqlite3.connect(path)) as db:
+        db.execute('CREATE TABLE accounts (accountID, platformName)')
         db.execute('CREATE TABLE participants (account_id, room_id, id, full_name, is_self)')
         db.executemany('INSERT INTO participants VALUES (?,?,?,?,?)', rows)
         db.commit()
@@ -36,6 +37,15 @@ class ContactsRefreshTest(unittest.TestCase):
     def names(self):
         with closing(g.connect(self.graph)) as db:
             return dict(db.execute("SELECT id,name FROM contact WHERE source='beeper-all'"))
+
+    def test_excludes_discord_and_only_the_selected_google_voice_account(self):
+        path = self.dir / 'excluded.db'
+        beeper(path, [('discordgo.123', 'r1', 'd', 'Discord Person', 0),
+                      ('sh-discord-ftf', 'r2', 'f', 'Other Discord', 0),
+                      ('sh-gvoice-29', 'r3', 'g', 'Excluded Voice', 0),
+                      ('sh-gvoice-58', 'r4', 'h', 'Included Voice', 0)])
+        contacts = cr.read_beeper(path, ['service:Discord', 'account:sh-gvoice-29'])
+        self.assertEqual(contacts, {'h': 'Included Voice'})
 
     def test_builds_from_beeper_and_keeps_other_sources(self):
         self.assertEqual(self.names(), {'@1:x': 'Roderick Fennimore', '@2:x': 'Ada Example'})
@@ -126,7 +136,7 @@ class ContactsSettings(unittest.TestCase):
                 contacts_refresh.main(['--data', d])
             settings.save(Path(d), {'beeper_index': beeper.name}, datetime(2026, 12, 17, tzinfo=timezone.utc))
             seen = []
-            with patch.object(contacts_refresh, 'run', lambda graph, index, *rest: (seen.append(index), {'contacts': 0, 'added': 0, 'removed': 0, 'renamed': [],
+            with patch.object(contacts_refresh, 'run', lambda graph, index, *rest, **kwargs: (seen.append(index), {'contacts': 0, 'added': 0, 'removed': 0, 'renamed': [],
                                                                                                     'review_names_updated': 0, 'orphaned': []})[1]):
                 with redirect_stderr(io.StringIO()), patch('sys.stdout', io.StringIO()):
                     contacts_refresh.main(['--data', d])

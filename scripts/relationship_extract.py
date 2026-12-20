@@ -40,19 +40,52 @@ def standard(t,v):
         if s.startswith('+') and len(s)>=10: return 'tel:'+s
     if t=='email' and not generic(v): return 'email:'+handle_email(v)
     return ''
-def extract(start,end,beeper='BeeperTexts/index.db',godwit='Godwit/godwit.db'):
+SERVICE_NAMES = {
+    'discord': 'Discord', 'discordgo': 'Discord', 'gvoice': 'Google Voice',
+    'googlechat': 'Google Chat', 'facebook': 'Facebook Messenger', 'instagram': 'Instagram DM',
+    'imessage': 'iMessage', 'linkedin': 'LinkedIn', 'signal': 'Signal', 'telegram': 'Telegram',
+    'twitter': 'X', 'whatsapp': 'WhatsApp', 'mattermost': 'Mattermost', 'bsky': 'Bluesky',
+}
+
+
+def beeper_service(account, platform=None):
+    # Older and self-hosted bridges may have thread account IDs but no accounts table row.
+    bridge = re.split(r'[._:-]', (account or '').lower().removeprefix('sh-'), maxsplit=1)[0]
+    label = (platform or '').strip()
+    return SERVICE_NAMES.get(label.casefold(), SERVICE_NAMES.get(bridge, label or bridge or 'Beeper'))
+
+
+def beeper_exclusions(selectors):
+    services, accounts = set(), set()
+    for selector in selectors:
+        kind, _, value = selector.partition(':')
+        value = value.strip()
+        if not value or kind not in ('service', 'account') or not value.isprintable() or len(value) > 250:
+            raise ValueError('Use service:Name or account:ID, one per line')
+        if kind == 'service':
+            services.add(SERVICE_NAMES.get(value.casefold(), value).casefold())
+        else:
+            accounts.add(value)
+    return lambda account, service: account in accounts or service.casefold() in services
+
+
+def beeper_platforms(conn):
+    return dict(conn.execute('SELECT accountID, platformName FROM accounts'))
+
+
+def extract(start,end,beeper='BeeperTexts/index.db',godwit='Godwit/godwit.db', exclusions=()):
     """godwit=None skips local mail entirely (mail then comes from another collector)."""
     result={'host':os.uname().nodename,'peers':{},'events':[],'coverage':{}}
     conn=db(beeper)
-    a={a:p for a,p in conn.execute('select accountID,platformName from accounts')}
-    def platform(k):
-        n=(a.get(k) or '').lower()
-        if 'facebook' in k.lower(): return 'Facebook Messenger'
-        if 'instagram' in k.lower(): return 'Instagram DM'
-        if n=='imessage' or 'imessage' in k.lower(): return 'iMessage'
-        return a.get(k) or ('Beeper' if not k else k.split('_')[0])
+    a = beeper_platforms(conn)
+    excluded = beeper_exclusions(exclusions)
+
+    def platform(account):
+        return beeper_service(account, a.get(account))
+
     roll=[]
     for k,n,first,last,distinct in conn.execute('''SELECT coalesce(t.accountID,''),count(*),min(m.timestamp),max(m.timestamp),count(DISTINCT m.roomID) FROM mx_room_messages m LEFT JOIN threads t ON t.threadID=m.roomID WHERE m.timestamp BETWEEN ? AND ? AND m.isDeleted=0 AND m.type IN ('TEXT','IMAGE','VIDEO','FILE','VOICE','STICKER','AUDIO','POLL') GROUP BY 1''',(start*1000,end*1000)):
+        if excluded(k, platform(k)): continue
         roll.append({'key':k,'network':platform(k),'rows':n,'chats':distinct,'first':dates(first/1000),'last':dates(last/1000)})
     result['coverage']['beeper']=roll; result['coverage']['beeper_linked_accounts']=len(a)
     ids=defaultdict(set)
@@ -67,7 +100,7 @@ def extract(start,end,beeper='BeeperTexts/index.db',godwit='Godwit/godwit.db'):
         peers=rooms.get(room,[])
         if len(peers)!=1 or (sent and echo and echo.lower() not in ('sent','success','delivered','complete','completed')): continue
         k,peer,name=peers[0]
-        if not sent and peer!=sender: continue
+        if excluded(k, platform(k)) or (not sent and peer!=sender): continue
         key='beeper:'+peer
         record=result['peers'].setdefault(key,{'names':[],'aliases':[]})
         if name and name not in record['names']: record['names'].append(name)
@@ -105,5 +138,6 @@ if __name__=='__main__':
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('start',type=int); ap.add_argument('end',type=int)
     ap.add_argument('--beeper',default='BeeperTexts/index.db'); ap.add_argument('--godwit',default='Godwit/godwit.db'); ap.add_argument('--no-godwit',action='store_true')
+    ap.add_argument('--exclude-beeper', action='append', default=[])
     a=ap.parse_args()
-    print(json.dumps(extract(a.start,a.end,a.beeper,None if a.no_godwit else a.godwit),ensure_ascii=False,separators=(',',':')))
+    print(json.dumps(extract(a.start,a.end,a.beeper,None if a.no_godwit else a.godwit, a.exclude_beeper),ensure_ascii=False,separators=(',',':')))

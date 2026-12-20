@@ -252,15 +252,34 @@ class Discovery(unittest.TestCase):
             t = Thread(target=server.serve_forever, daemon=True)
             t.start()
             try:
-                def call(method, path, headers=None, body=None):
+                def call(method, path, headers=None, body=None, *, location=False):
                     with closing(HTTPConnection('127.0.0.1', server.server_port, timeout=4)) as c:
                         c.request(method, path, headers=headers or {}, body=body)
                         r = c.getresponse()
-                        return r.status, r.read().decode()
+                        return r.status, r.getheader("Location") if location else r.read().decode()
                 fn(call, {'Tailscale-User-Login': 'owner'}, origin)
             finally:
                 server.shutdown()
                 t.join()
+
+    def test_dismiss_unconnected_person_returns_to_the_next_card(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seeded(tmp)
+
+            def go(call, auth, origin):
+                _, html = call('GET', '/matching?view=unconnected', auth)
+                token = re.search('name="token" value="([^"]+)"', html)[1]
+                self.assertIn('name="return_to" value="person-r2"', html)
+                headers = {**auth, 'Content-Type': 'application/x-www-form-urlencoded', 'Origin': origin}
+                body = urlencode(dict(token=token, action='dismiss_person', contact='jane doe',
+                                      view='unconnected', return_to='person-r2'))
+                status, location = call('POST', '/matching', headers, body, location=True)
+                self.assertEqual(status, 303)
+                self.assertEqual(location, '/matching?saved=1&view=unconnected#person-r2')
+                _, after = call('GET', '/matching?view=unconnected', auth)
+                self.assertIn('id="person-r2"', after)
+                self.assertIn('name="return_to" value="person-r2"', after)  # last card falls back to previous
+            self.run_server(tmp, go)
 
     def test_dismiss_person_hides_all_suggestions_and_can_be_undone(self):
         with tempfile.TemporaryDirectory() as tmp:
