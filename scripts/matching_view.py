@@ -21,6 +21,7 @@ import discovery
 import dismissals
 import snoozes
 import reading_edition
+import relationship_extract as beeper
 import refresh_now
 import settings
 import settings_view
@@ -186,6 +187,22 @@ def names_section(db, token, fixes):
 def read_review(data):
     path = data / 'Review/relationship-review.json'
     return json.loads(path.read_text()) if path.is_file() else None
+
+
+def matching_review(data, selections):
+    """Hide excluded first contacts while the saved audit still contains them."""
+    review = read_review(data)
+    if review is None or not selections:
+        return review
+    excluded = beeper.beeper_exclusions(selections)
+
+    def visible(person):
+        source = person.get('first_contact_source')
+        if not source or source in ('Calendar', 'Email'):
+            return True
+        return not excluded(source, beeper.beeper_service(source, source))
+
+    return {**review, 'people': [person for person in review.get('people', []) if visible(person)]}
 
 
 def save_person_dismissal(db, action, norm, review):
@@ -574,14 +591,12 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
                 section = 'suggested'
             self.show(section, saved=q.get('saved')==['1'], query=q)
 
-        def names(self):
-            """(self names, warning). An invalid settings file is reported on the page, never silently ignored."""
-            if self_names:
-                return self_names, ''
+        def matching_settings(self):
             try:
-                return frozenset(settings.load(data)['self_names']), ''
+                values = settings.load(data)
+                return self_names or frozenset(values['self_names']), values['beeper_exclusions'], ''
             except settings.SettingsError:
-                return frozenset(), 'The settings file is invalid, so your own name may be listed below. Fix it under Settings.'
+                return self_names, (), 'The settings file is invalid. Fix it under Settings.'
 
         def show(self, section, status=200, saved=False, settings_html=None, query=None):
             # The look picked on the feed (cookies), or here through the switch's links (query), which is remembered.
@@ -589,9 +604,9 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
             if section == 'settings' and settings_html is None:
                 texts, errors = settings_view.current_texts(data)
                 settings_html = settings_view.form(texts, errors, token, PATH) + self.recent()
-            names, warning = self.names()
+            names, exclusions, warning = self.matching_settings()
             with closing(sqlite3.connect(graph.resolve().as_uri()+'?mode=ro', uri=True)) as db:
-                review = read_review(data)
+                review = matching_review(data, exclusions)
                 people = unconnected_people(db, data, names, review)
                 snippets = recent_post_snippets(history) if section == 'pending' else None
                 html = page(db, token, section, saved, active_accounts(history), people, settings_html or '',
@@ -695,7 +710,7 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
                     elif action == 'remove':
                         corrections.remove(db,data['from'][0])
                     elif decision != 'undo' and not matching_filter(
-                            db, read_review(graph.parent), connected.dismissed_norms(db))(key[2]):
+                            db, matching_review(graph.parent, self.matching_settings()[1]), connected.dismissed_norms(db))(key[2]):
                         raise ValueError('This person is no longer eligible for matching.')
                     elif action == 'suggest':
                         if decision == 'confirm':

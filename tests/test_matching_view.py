@@ -298,6 +298,28 @@ class Discovery(unittest.TestCase):
                 self.assertFalse((Path(tmp) / 'Pilot/watch-decisions.json').exists())
             self.run_server(tmp, go)
 
+    def test_saved_service_exclusion_hides_legacy_audit_entries_immediately(self):
+        import settings
+        with tempfile.TemporaryDirectory() as tmp:
+            seeded(tmp)
+            root = Path(tmp)
+            review = root / 'Review/relationship-review.json'
+            doc = json.loads(review.read_text())
+            doc['people'][0]['first_contact_source'] = 'sh-mattermost'
+            review.write_text(json.dumps(doc))
+            settings.save(root, {'beeper_exclusions': ['service:Mattermost']}, datetime.now(timezone.utc))
+
+            def go(call, auth, origin):
+                status, html = call('GET', '/matching?view=unconnected', auth)
+                self.assertEqual(status, 200)
+                self.assertIn('Not yet connected (2)', html)
+                self.assertNotIn('Jane Doe', html)
+                self.assertIn('Sam Lee', html)
+                _, suggestions = call('GET', '/matching?view=suggested', auth)
+                self.assertIn('Suggested accounts (1)', suggestions)
+                self.assertEqual(json.loads(review.read_text()), doc)
+            self.run_server(tmp, go)
+
     def test_calendar_only_contact_is_not_a_matching_candidate(self):
         with tempfile.TemporaryDirectory() as tmp:
             seeded(tmp)
@@ -648,14 +670,14 @@ class SettingsTab(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             graph = seeded(tmp)
             handler = view.handler(graph, Path(tmp)/'lock', 'owner', 'https://private.example')
-            names = lambda: handler.names(None)[0]
+            names = lambda: handler.matching_settings(None)[0]
             self.assertEqual(names(), frozenset())
             settings.save(Path(tmp), {'self_names': ['Jane Doe']}, dt(2026, 12, 17, tzinfo=tz.utc))
             self.assertEqual(names(), frozenset({'Jane Doe'}))
             (Path(tmp)/'Settings/settings.json').write_text('{broken')
-            self.assertEqual(handler.names(None), (frozenset(), 'The settings file is invalid, so your own name may be listed below. Fix it under Settings.'))
+            self.assertEqual(handler.matching_settings(None), (frozenset(), (), 'The settings file is invalid. Fix it under Settings.'))
             fixed = view.handler(graph, Path(tmp)/'lock', 'owner', 'https://private.example', frozenset({'Flag Name'}))
-            self.assertEqual(fixed.names(None)[0], frozenset({'Flag Name'}))
+            self.assertEqual(fixed.matching_settings(None)[0], frozenset({'Flag Name'}))
 
 
 class SettingsBrokenFile(unittest.TestCase):
