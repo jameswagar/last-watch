@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import tempfile
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from urllib.parse import quote
 
 
 import digest
@@ -345,8 +346,11 @@ def not_connected_section(people):
     def line(p):
         links = ' · '.join(f'<a href="{escape(s["url"], quote=True)}" target="_blank" rel="noopener noreferrer">{escape(network_name(s["platform"]))}: {escape(s["handle"])}</a>'
                            if s['url'] else f'{escape(network_name(s["platform"]))}: {escape(s["handle"])}' for s in p['suggestions'])
-        return (f'<li>{escape(p["name"])} · first contact {escape(p["first_contact"])}'
-                + (f' · {links}' if links else '') + ' · <a href="/matching?view=unconnected">review in Matching</a></li>')
+        norm = escape(graph_store.norm(p['name']), quote=True)
+        person_id = escape(quote(p['id'], safe=''), quote=True)
+        return (f'<li data-unconnected-person="{norm}">{escape(p["name"])} · first contact {escape(p["first_contact"])}'
+                + (f' · {links}' if links else '') + f' · <a href="/matching?view=unconnected#person-{person_id}">review in Matching</a>'
+                + ' · <button type="button" data-dismiss-contact disabled>Dismiss person</button></li>')
     return ('<section id="not-connected"><h2>Not yet connected</h2><p>New contacts you are not connected with on any network.</p><ul>'
             + ''.join(map(line, people)) + '</ul></section>') if people else ''
 

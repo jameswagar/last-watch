@@ -35,6 +35,15 @@ await withDashboard(async ({origin, setListenerDown}) => {
     await ev(`document.getElementById('show-dismissed').click()`);
     assert.deepEqual((({ada, bo}) => ({ada, bo}))(await state()), {ada: false, bo: false});
 
+    const contact = "document.querySelector('[data-unconnected-person]')";
+    await until(`!${contact}.querySelector('[data-dismiss-contact]').disabled`);
+    await ev(`${contact}.querySelector('[data-dismiss-contact]').click()`);
+    await until(`${contact}.hidden`);
+    await ev('location.reload()');
+    await until(`document.readyState === 'complete' && ${contact}.hidden`);
+    const matching = await ev(`fetch('/matching?view=dismissed').then(r => r.text())`);
+    assert.match(matching, /Carol Example.*Restore person/);
+
     setListenerDown(true);                                                       // never fails quietly
     await ev(`location.reload()`);
     await until(`document.readyState === 'complete' && document.getElementById('queue-notice').textContent !== ''`);

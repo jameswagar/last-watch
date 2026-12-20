@@ -855,6 +855,7 @@ class NotConnected(unittest.TestCase):
         html = pilot.dashboard(view, 0, [])
         self.assertNotIn('<img src=x>', html)
         self.assertIn('&lt;img src=x&gt;', html)
+        self.assertIn('data-dismiss-contact disabled', html)
         self.assertEqual(html.count('<script'), pilot.dashboard({**view, 'not_connected': []}, 0, []).count('<script'))
 
     def test_section_absent_when_nobody_new(self):

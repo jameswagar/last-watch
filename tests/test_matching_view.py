@@ -554,6 +554,17 @@ class RefreshNow(unittest.TestCase):
 
 class SettingsTab(unittest.TestCase):
     """Matching → Settings: form, review, save, undo, races and escaping, under Matching's owner/origin/token rules."""
+    def test_exclusion_checkboxes_include_own_addresses_and_saved_selectors(self):
+        import settings, settings_view
+        values = settings.validate({'own_addresses': ['subs@example.org'],
+                                    'beeper_exclusions': ['service:Discord', 'account:gvoice-line'],
+                                    'email_exclusions': ['subs@example.org']})
+        texts = {key: settings.to_text(field, values[key]) for key, field in settings.FIELDS.items()}
+        html = settings_view.form(texts, {}, 't', '/matching')
+        for key, value in [('beeper_exclusions', 'service:Discord'), ('beeper_exclusions', 'account:gvoice-line'),
+                           ('email_exclusions', 'subs@example.org')]:
+            self.assertIn(f'type="checkbox" name="{key}" value="{value}" checked', html)
+
     def test_review_save_undo_and_refusals(self):
         import html as htmllib
         import settings, settings_view
@@ -577,7 +588,8 @@ class SettingsTab(unittest.TestCase):
                     status, page, _ = call('GET', headers=auth)
                     self.assertEqual(status, 200)
                     for f in settings.FIELDS.values():
-                        self.assertIn(f'for="{f.key}"', page)
+                        attr = 'aria-labelledby' if f.key in settings_view.CHECKBOX_LISTS else 'for'
+                        self.assertIn(f'{attr}="{f.key}"', page)
                     self.assertIn('Review changes', page)
                     self.assertIn('No changes yet.', page)
                     token = re.search('name="token" value="([^"]+)"', page)[1]
@@ -595,6 +607,17 @@ class SettingsTab(unittest.TestCase):
 
                     status, page, _ = post(action='settings_review', **texts)
                     self.assertIn('Nothing changed.', page)
+
+                    checkbox_fields = [(key, value) for key, value in texts.items() if key not in settings_view.CHECKBOX_LISTS]
+                    checkbox_fields += [('token', token), ('action', 'settings_review'),
+                                        ('beeper_exclusions', 'service:Discord'), ('beeper_exclusions', 'account:gvoice-line'),
+                                        ('email_exclusions', 'subs@example.org')]
+                    status, page, _ = call('POST', '/matching', urlencode(checkbox_fields), post_headers)
+                    self.assertEqual(status, 200)
+                    values = json.loads(htmllib.unescape(re.search(r'name="values" value="([^"]+)"', page)[1]))
+                    self.assertEqual(values['beeper_exclusions'], ['service:Discord', 'account:gvoice-line'])
+                    self.assertEqual(values['email_exclusions'], ['subs@example.org'])
+
 
                     status, page, _ = post(action='settings_review', **{**texts, 'dismiss_days': '14', 'bluesky_actor': '<script>alert(1)</script>'})
                     self.assertEqual(status, 200)

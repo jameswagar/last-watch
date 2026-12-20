@@ -73,7 +73,7 @@ def beeper_platforms(conn):
     return dict(conn.execute('SELECT accountID, platformName FROM accounts'))
 
 
-def extract(start,end,beeper='BeeperTexts/index.db',godwit='Godwit/godwit.db', exclusions=()):
+def extract(start,end,beeper='BeeperTexts/index.db',godwit='Godwit/godwit.db', exclusions=(), email_exclusions=()):
     """godwit=None skips local mail entirely (mail then comes from another collector)."""
     result={'host':os.uname().nodename,'peers':{},'events':[],'coverage':{}}
     conn=db(beeper)
@@ -109,13 +109,16 @@ def extract(start,end,beeper='BeeperTexts/index.db',godwit='Godwit/godwit.db', e
         result['events'].append([digest('mx',msg),key,ts//1000,int(bool(sent)),platform(k)])
     conn.close()
     if godwit:
+        excluded_mail = {handle_email(addr) for addr in email_exclusions}
         conn=db(godwit)
         own={handle_email(x[0]) for x in conn.execute('SELECT email FROM accounts UNION SELECT email FROM identities') if x[0]}
         stats=[]
         for addr,n,first,last in conn.execute('''SELECT a.email,count(m.id),min(m.date),max(m.date) FROM accounts a LEFT JOIN messages m ON m.account_id=a.id AND m.date BETWEEN ? AND ? GROUP BY a.id''',(start,end)):
+            if addr and handle_email(addr) in excluded_mail: continue
             stats.append({'account':addr,'rows':n,'first':dates(first) if first else None,'last':dates(last) if last else None})
         result['coverage']['mail']=stats
         for local_id,mid,from_v,to_v,cc,ts,acct,inbox_role in conn.execute('''SELECT m.id,m.message_id,m.from_addr,m.to_addrs,m.cc_addrs,m.date,a.email,EXISTS(SELECT 1 FROM message_locations l JOIN folders f ON f.id=l.folder_id WHERE l.message_id=m.id AND f.role='sent') FROM messages m JOIN accounts a ON a.id=m.account_id WHERE m.date BETWEEN ? AND ? AND coalesce(list_unsubscribe,'')='' AND coalesce(list_unsubscribe_post,'')='' AND coalesce(list_id,'')='' AND lower(coalesce(precedence,'')) NOT IN ('bulk','list','junk') AND lower(coalesce(auto_submitted,'')) IN ('','no') AND NOT EXISTS(SELECT 1 FROM message_locations l JOIN folders f ON f.id=l.folder_id WHERE l.message_id=m.id AND f.role IN ('drafts','junk','trash'))''',(start,end)):
+            if acct and handle_email(acct) in excluded_mail: continue
             fr=addresses(from_v); to=addresses(to_v)+addresses(cc)
             fr=[(n,handle_email(x)) for n,x in fr if x]; to=[(n,handle_email(x)) for n,x in to if x]
             if len(fr)!=1 or len({x for _,x in to})!=1: continue
@@ -139,5 +142,6 @@ if __name__=='__main__':
     ap.add_argument('start',type=int); ap.add_argument('end',type=int)
     ap.add_argument('--beeper',default='BeeperTexts/index.db'); ap.add_argument('--godwit',default='Godwit/godwit.db'); ap.add_argument('--no-godwit',action='store_true')
     ap.add_argument('--exclude-beeper', action='append', default=[])
+    ap.add_argument('--exclude-email', action='append', default=[])
     a=ap.parse_args()
-    print(json.dumps(extract(a.start,a.end,a.beeper,None if a.no_godwit else a.godwit, a.exclude_beeper),ensure_ascii=False,separators=(',',':')))
+    print(json.dumps(extract(a.start,a.end,a.beeper,None if a.no_godwit else a.godwit, a.exclude_beeper, a.exclude_email),ensure_ascii=False,separators=(',',':')))

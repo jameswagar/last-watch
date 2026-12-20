@@ -14,6 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 data, origin = Path(sys.argv[1]), sys.argv[2]
 (data / 'Pilot').mkdir(mode=0o700)
+(data / 'Review').mkdir(mode=0o700)
+(data / 'Review/relationship-review.json').write_text(json.dumps({'people': [
+    {'id': 'carol', 'name': 'Carol Example', 'first_contact': '2026-12-13', 'last_contact': '2026-12-14'}
+]}))
 with graph_store.connect(data / 'graph.db') as db:
     graph_store.ingest_contacts(db, [('a', 'Ada Example'), ('b', 'Bo Example')], 'test')
     graph_store.ingest_connections(db, 'facebook', 'friend', [('Ada Example', 'https://facebook.com/ada'), ('Bo Example', 'https://facebook.com/bo')], NOW)
@@ -24,7 +28,8 @@ post = lambda who, n, text: dict(author=who.title() + ' Example', authorLink=f'h
                                             'posts': [post('ada', 1, 'I started a new job today!'), post('bo', 2, 'Lunch was good.'),
                                                       post('ada', 3, 'We moved to a new city.')]}))
 subprocess.run([sys.executable, str(ROOT / 'last-watch'), 'pilot', '--graph', str(data / 'graph.db'), '--state', str(data / 'Pilot/history.sqlite3'),
-                '--as-of', NOW, '--dashboard', str(data / 'index.html'), '--facebook-capture', str(data / 'feed.json')],
+                '--review', str(data / 'Review/relationship-review.json'),
+                '--decisions', str(data / 'Pilot/watch-decisions.json'), '--as-of', NOW, '--dashboard', str(data / 'index.html'), '--facebook-capture', str(data / 'feed.json')],
                check=True, capture_output=True)
 with ThreadingHTTPServer(('127.0.0.1', 0), matching_view.handler(data / 'graph.db', data / 'Pilot/refresh.lock', 'owner', origin,
                                                                     refresh_command=sys.argv[3] if len(sys.argv) > 3 else None)) as server:

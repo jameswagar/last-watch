@@ -152,6 +152,19 @@ def read_review(data):
     return json.loads(path.read_text()) if path.is_file() else None
 
 
+def save_person_dismissal(db, action, norm, review):
+    if not norm or norm != g.norm(norm) or len(norm) > 240:
+        raise ValueError('Invalid person.')
+    with db:
+        if action == 'dismiss_person':
+            known = db.execute('SELECT 1 FROM contact WHERE norm=?', (norm,)).fetchone()
+            if not known and not any(g.norm(p['name']) == norm for p in (review or {}).get('people', [])):
+                raise ValueError('This person is no longer available.')
+            db.execute('INSERT OR IGNORE INTO matching_dismissal VALUES (?)', (norm,))
+        else:
+            db.execute('DELETE FROM matching_dismissal WHERE contact_norm=?', (norm,))
+
+
 def person_form(norm, token, view, restore=False, return_to=""):
     action, label = ('restore_person', 'Restore person') if restore else ('dismiss_person', 'Dismiss person')
     fields = ''.join(f'<input type="hidden" name="{key}" value="{e(value)}">'
@@ -307,7 +320,7 @@ def page(db, token='', section='pending', saved=False, active=frozenset(), peopl
         content = not_connected_section(token, people, suggestions, contacts)
     elif section == 'dismissed':
         names = dict(db.execute('SELECT norm, MIN(name) FROM contact GROUP BY norm'))
-        content = ''.join(f'<article><h3>{e(names.get(norm, norm))}</h3>'
+        content = ''.join(f'<article><h3>{e(contacts.get(norm, {}).get("name") or names.get(norm, norm))}</h3>'
                           f'{person_form(norm, token, section, restore=True)}</article>'
                           for norm in sorted(dismissed)) or '<p>No dismissed people.</p>'
     elif section == 'settings':
@@ -383,7 +396,12 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
         def dismissed_list(self):
             rows = self.read_history(dismissals.listed, 'dismissed posts')
             if rows is not None:
-                self.answer(200, token=token, dismissed=[list(key) for key in rows])
+                try:
+                    with closing(sqlite3.connect(graph.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+                        people = sorted(connected.dismissed_norms(db))
+                except sqlite3.Error:
+                    return self.answer(503, error='Could not read dismissed people.')
+                self.answer(200, token=token, dismissed=[list(key) for key in rows], people=people)
 
         def snoozed_list(self):
             rows = self.read_history(lambda db: snoozes.active(db, datetime.now(timezone.utc)), 'snoozed people')
@@ -425,11 +443,27 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
             finally:
                 drop_lock(lock)
 
+        def dismiss_contact(self, action, norm):
+            if not take_lock(lock):
+                return self.answer(409, error='A refresh is running. Try again in a few minutes.')
+            try:
+                with closing(g.connect(graph)) as db:
+                    save_person_dismissal(db, action, norm, read_review(graph.parent))
+            except ValueError as exc:
+                return self.answer(400, error=str(exc))
+            except sqlite3.Error:
+                return self.answer(503, error='Could not save. Try again.')
+            finally:
+                drop_lock(lock)
+            return self.answer(200, ok=True)
+
         def dismiss(self):
             """POST from the dashboard: dismiss or restore one post, or a JSON list of [platform, url, name] posts at once."""
-            data = self.form(('dismiss', 'restore'), limit=65536)
+            data = self.form(('dismiss', 'restore', 'dismiss_person', 'restore_person'), limit=65536)
             if data is None:
                 return
+            if data['action'] in ('dismiss_person', 'restore_person'):
+                return self.dismiss_contact(data['action'], data.get('contact', ''))
             try:
                 posts = json.loads(data['posts']) if 'posts' in data else [[data['platform'], data['url'], data.get('name','')]]
                 if not (isinstance(posts, list) and 0 < len(posts) <= 200
@@ -514,7 +548,7 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
             edition, size, cookies = reading_edition.prefs(self.headers.get('Cookie'), query or {})
             if section == 'settings' and settings_html is None:
                 texts, errors = settings_view.current_texts(data)
-                settings_html = settings_view.form(texts, errors, token, PATH) + settings_view.beeper_accounts(texts) + self.recent()
+                settings_html = settings_view.form(texts, errors, token, PATH) + self.recent()
             names, warning = self.names()
             with closing(sqlite3.connect(graph.resolve().as_uri()+'?mode=ro', uri=True)) as db:
                 review = read_review(data)
@@ -584,12 +618,15 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
                 size = int(self.headers.get('Content-Length',''))
                 if not 0 < size <= 65536:
                     raise ValueError()
-                data = parse_qs(self.rfile.read(size).decode(), max_num_fields=80, keep_blank_values=True)
-                if any(len(x)!=1 for x in data.values()) or not secrets.compare_digest(data.get('token',[''])[0],token):
+                data = parse_qs(self.rfile.read(size).decode(), max_num_fields=512, keep_blank_values=True)
+                action = data.get('action', [''])[0]
+                repeated = settings_view.CHECKBOX_LISTS if action == 'settings_review' else frozenset()
+                if (any(len(values) != 1 for key, values in data.items() if key not in repeated)
+                        or not secrets.compare_digest(data.get('token', [''])[0], token)):
                     return self.respond(403,'Reload the page before saving.')
-                action = data.get('action',[''])[0]
                 if action in settings_view.ACTIONS:
-                    return self.settings_post({k: v[0] for k, v in data.items()})
+                    return self.settings_post({key: '\n'.join(values) if key in repeated else values[0]
+                                               for key, values in data.items()})
                 if size > 4096 or len(data) > 10:
                     raise ValueError()
                 data = {k: v for k, v in data.items() if v != ['']}  # other forms never relied on blank fields
@@ -612,15 +649,7 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
             try:
                 with closing(g.connect(graph)) as db:
                     if action in ('dismiss_person', 'restore_person'):
-                        with db:
-                            if action == 'dismiss_person':
-                                review = read_review(graph.parent) or {}
-                                known = db.execute('SELECT 1 FROM contact WHERE norm=?', (person_norm,)).fetchone()
-                                if not known and not any(g.norm(p['name']) == person_norm for p in review.get('people', [])):
-                                    raise ValueError('This person is no longer available.')
-                                db.execute('INSERT OR IGNORE INTO matching_dismissal VALUES (?)', (person_norm,))
-                            else:
-                                db.execute('DELETE FROM matching_dismissal WHERE contact_norm=?', (person_norm,))
+                        save_person_dismissal(db, action, person_norm, read_review(graph.parent))
                     elif action == 'correct':
                         corrections.apply(db,data['wrong'][0],data['right'][0],corrections.review_path(graph))
                     elif action == 'remove':

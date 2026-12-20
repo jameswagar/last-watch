@@ -225,7 +225,7 @@ class PublishTest(unittest.TestCase):
     def test_google_mail_replaces_godwit_and_adds_people_who_only_mail_can_see(self):
         seen = {}
 
-        def fake_extract(start, end, beeper, godwit, exclusions):
+        def fake_extract(start, end, beeper, godwit, exclusions, email_exclusions):
             seen['godwit'] = godwit
             return dataset('host-a', self.people)
         mail = dataset('gmail:me@example.com', {'email:zed@example.com': (['Zed Mailonly'], ['email:zed@example.com'])})
@@ -236,6 +236,14 @@ class PublishTest(unittest.TestCase):
         names = {p['name'] for p in self.review()['people']}
         self.assertIn('Zed Mailonly', names)
         self.assertIn('gmail:me@example.com', self.review()['summary'][1])
+
+    def test_excluded_gmail_account_stays_an_own_address(self):
+        with mock.patch.object(rf, 'run_gmail') as run_gmail:
+            self.run_main('--no-godwit', '--own', 'subs@example.com', '--gmail', 'gmail-home',
+                          'SUBS@example.com', '--exclude-email', 'subs@example.com')
+        run_gmail.assert_not_called()
+        parsed = rf.parse(self.argv + ['--own', 'subs@example.com', '--exclude-email', 'subs@example.com'])
+        self.assertIn('subs@example.com', parsed.own)
 
     def test_backup_is_taken_before_publishing(self):
         self.run_main()

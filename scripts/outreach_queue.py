@@ -24,6 +24,7 @@ SCRIPT = '''(() => {
   const dismissedCount = document.getElementById('dismissed-count');
   let dismissToken = null;
   const postKey = card => card.dataset.network + ' ' + card.dataset.url;
+  const unconnected = [...document.querySelectorAll('[data-unconnected-person]')];
   const dismissButtons = enabled => { for (const b of document.querySelectorAll('[data-dismiss], [data-restore], [data-dismiss-all]')) b.disabled = !enabled; };
   const showSnoozed = document.getElementById('show-snoozed');
   const snoozedCount = document.getElementById('snoozed-count');
@@ -152,6 +153,24 @@ SCRIPT = '''(() => {
     button.addEventListener('click', undo);
     notice.append(button);
   };
+  document.addEventListener('click', e => {
+    const button = e.target.closest('[data-dismiss-contact]');
+    if (!button || !dismissToken) return;
+    const row = button.closest('[data-unconnected-person]');
+    const contact = row.dataset.unconnectedPerson;
+    button.disabled = true;
+    post('dismiss', {action: 'dismiss_person', contact})
+      .then(() => {
+        for (const item of unconnected) if (item.dataset.unconnectedPerson === contact) item.hidden = true;
+        const next = unconnected.slice(unconnected.indexOf(row) + 1).find(item => !item.hidden)
+          || unconnected.find(item => !item.hidden);
+        if (next) next.querySelector('[data-dismiss-contact]').focus({preventScroll: true});
+        say('Person dismissed. You can restore them in Matching.');
+      })
+      .catch(err => say(err.message))
+      .finally(() => { button.disabled = false; });
+  });
+
   // Dismiss all: every post of this person's not yet dismissed, on the network filtered to, in one request.
   const dismissMany = (list, action) => post('dismiss', {action, posts: JSON.stringify(list.map(c => [c.dataset.network, c.dataset.url, c.dataset.name]))})
     .then(() => {
@@ -234,6 +253,11 @@ SCRIPT = '''(() => {
       for (const card of cards) {
         if (keys.has(postKey(card))) { if (!card.hasAttribute('data-dismissed')) card.setAttribute('data-dismissed', ''); }
         else card.removeAttribute('data-dismissed');  // restored since the last run
+      }
+      const dismissedPeople = new Set(data.people || []);
+      for (const row of unconnected) {
+        row.hidden = dismissedPeople.has(row.dataset.unconnectedPerson);
+        row.querySelector('[data-dismiss-contact]').disabled = !Array.isArray(data.people);
       }
       dismissButtons(true);
       draw();

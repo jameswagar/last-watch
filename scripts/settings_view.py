@@ -10,10 +10,11 @@ import relationship_extract as beeper
 import settings
 
 ACTIONS = ('settings_review', 'settings_save', 'settings_undo')
+CHECKBOX_LISTS = frozenset(('beeper_exclusions', 'email_exclusions'))
 LONG = settings.LISTS + ('channels', 'gmail')
 STYLE = ('fieldset{border:1px solid GrayText;border-radius:.55rem;margin:1rem 0;padding:.5rem 1rem}'
          'fieldset label{display:block;margin:.8rem 0 .2rem;font-weight:600}fieldset small{display:block}'
-         'textarea,select,fieldset input{font:inherit;width:100%;max-width:36rem;box-sizing:border-box}'
+         'textarea,select,fieldset input:not([type=checkbox]){font:inherit;width:100%;max-width:36rem;box-sizing:border-box}'
          '.error{color:#c00;font-weight:600}table{border-collapse:collapse}td,th{border-bottom:1px solid GrayText;padding:.35rem .6rem;text-align:left;vertical-align:top}')
 
 
@@ -52,9 +53,20 @@ def parse(form):
     return values, errors
 
 
-def _field(f, text, error):
+def _checkboxes(name, selected, choices, empty):
+    rows = []
+    for value, label in choices:
+        checked = ' checked' if value in selected else ''
+        rows.append(f'<label><input type="checkbox" name="{e(name)}" value="{e(value)}"{checked}> {e(label)}</label>')
+    return ''.join(rows) or f'<p>{e(empty)}</p>'
+
+
+def _field(f, text, error, choices=None):
     name = e(f.key)
-    if f.kind == 'bool':
+    if choices is not None:
+        options, empty = choices
+        control = _checkboxes(f.key, set(text.splitlines()), options, empty)
+    elif f.kind == 'bool':
         control = (f'<select id="{name}" name="{name}">' + ''.join(
             f'<option value="{v}"{" selected" if text == v else ""}>{v.title()}</option>' for v in ('on', 'off')) + '</select>')
     elif f.kind in LONG:
@@ -65,14 +77,19 @@ def _field(f, text, error):
         control = f'<input id="{name}" name="{name}" type="{kind}"{bounds} value="{e(text)}">'
     default = settings.display(f, f.default)
     why = f'<small class="error" id="{name}-error">{e(error)}</small>' if error else ''
-    return (f'<label for="{name}">{e(f.label)}</label>{control}{why}'
+    label = (f'<strong id="{name}">{e(f.label)}</strong>' if choices is not None
+             else f'<label for="{name}">{e(f.label)}</label>')
+    if choices is not None:
+        control = f'<div role="group" aria-labelledby="{name}">{control}</div>'
+    return (f'{label}{control}{why}'
             f'<small class="muted">{e(f.help)} Default: {e(default)}.</small>')
 
 
 def form(texts, errors, token, path, notice=''):
+    choices = exclusion_choices(texts)
     groups = []
     for group in settings.GROUPS:
-        fields = ''.join(_field(f, texts[f.key], errors.get(f.key)) for f in settings.FIELDS.values() if f.group == group)
+        fields = ''.join(_field(f, texts.get(f.key, ''), errors.get(f.key), choices.get(f.key)) for f in settings.FIELDS.values() if f.group == group)
         body = f'<fieldset><legend>{e(group)}</legend>{fields}</fieldset>'
         groups.append(f'<details><summary>{e(group)}</summary>{body}</details>' if group == 'Sources (advanced)' else body)
     stray = ''.join(f'<li>{e(k)}: {e(v)}</li>' for k, v in errors.items() if k not in settings.FIELDS)
@@ -84,11 +101,9 @@ def form(texts, errors, token, path, notice=''):
             f'<div><button>Review changes</button></div></form>')
 
 
-def beeper_accounts(texts):
-    """List local account selectors in the owner-only Settings view."""
-    index = texts.get('beeper_index')
+def beeper_accounts(index):
     if not index:
-        return ''
+        return [], 'Configure the Beeper index to list local accounts.'
     try:
         with closing(beeper.db(index)) as db:
             platforms = beeper.beeper_platforms(db)
@@ -97,11 +112,26 @@ def beeper_accounts(texts):
         rows = sorted((beeper.beeper_service(account, platforms.get(account)), account)
                       for account in accounts | set(platforms) if account and not account.startswith('$'))
     except (OSError, sqlite3.Error, SystemExit):
-        return '<p>Could not read the local Beeper account list.</p>'
-    if not rows:
-        return ''
-    entries = ''.join(f'<li>{e(service)} · <code>account:{e(account)}</code></li>' for service, account in rows)
-    return f'<details><summary>Local Beeper account IDs</summary><ul>{entries}</ul></details>'
+        return [], 'Could not read the local Beeper account list.'
+    return rows, 'No local Beeper accounts found.'
+
+
+def exclusion_choices(texts):
+    accounts, empty = beeper_accounts(texts.get('beeper_index'))
+    beeper_choices = {f'service:{service}': f'All {service} accounts' for service, _ in accounts}
+    beeper_choices.update({f'account:{account}': f'{service} · {account}' for service, account in accounts})
+    for selected in texts.get('beeper_exclusions', '').splitlines():
+        beeper_choices.setdefault(selected, selected)
+    addresses = set(texts.get('own_addresses', '').splitlines()) | set(texts.get('email_exclusions', '').splitlines())
+    for line in texts.get('gmail_identities', '').splitlines():
+        address, separator, _ = line.partition('=')
+        if separator and address.strip():
+            addresses.add(address.strip())
+    return {
+        'beeper_exclusions': (list(beeper_choices.items()), empty),
+        'email_exclusions': ([(address, address) for address in sorted(addresses, key=str.casefold)],
+                             'Add an address under You or Gmail identities to list it here.'),
+    }
 
 
 def review(changes, values, base, token, path):
