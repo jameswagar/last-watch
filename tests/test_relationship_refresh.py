@@ -289,8 +289,33 @@ class PublishTest(unittest.TestCase):
         ada = people[direct[0]['id']]
         self.assertEqual((ada['first_contact'], ada['last_contact']), (day(100), day(10)))
         by = {p['name']: p for p in people.values()}
+        self.assertEqual(by['Bob Calendar']['first_contact_source'], 'Calendar')
         self.assertEqual(by['Bob Calendar']['first_contact'], day(40))  # first small meeting
         self.assertEqual(by['Cy Calendar']['first_contact'], day(30))  # no small meeting: first meeting
+
+    def test_first_contact_channel_and_email_display_name(self):
+        ds = dataset('a', {'beeper:1': (['Handle Name'], ['email:ada@x.org']),
+                           'email:ada@x.org': (['Ada Example'], [])})
+        ds['events'] = [['a1', 'beeper:1', END - 100 * DAY, 1, 'iMessage'],
+                        ['a2', 'email:ada@x.org', END - 80 * DAY, 0, 'Email']]
+        direct, cals, _, _ = rr.rank([ds], [], START, END)
+        person = review.build_people(direct, cals, END)[direct[0]['id']]
+        self.assertEqual(person['first_contact_source'], 'iMessage')
+        self.assertEqual(person['email_name'], 'Ada Example')
+
+    def test_first_email_reports_own_mailboxes_from_duplicate_copies(self):
+        key = 'email:ada@x.org'
+        legacy = dataset('old', {key: (['Ada Example'], [])})
+        legacy['events'] = [['first', key, END - 90 * DAY, 0, 'Email']]
+        gmail = dataset('gmail', {key: (['Ada Example'], [])})
+        gmail['coverage'] = {'account': 'work@example.org'}
+        gmail['events'] = legacy['events']
+        local = dataset('local', {key: (['Ada Example'], [])})
+        local['events'] = [['first', key, END - 90 * DAY, 0, 'Email', 'alias@example.org'],
+                           ['reply', key, END - 80 * DAY, 1, 'Email', 'other@example.org']]
+        direct, cals, _, _ = rr.rank([legacy, gmail, local], [], START, END)
+        person = review.build_people(direct, cals, END)[direct[0]['id']]
+        self.assertEqual(person['first_contact_mailboxes'], ['alias@example.org', 'work@example.org'])
 
     def test_first_contact_is_the_earlier_of_direct_and_calendar(self):
         direct = lambda first: [{'id': 'p1', 'n': 'Pat Both', 'bilateral_months': 3, 'first': first, 'last': '2026-12-01', 'social': [], 'recent': 1}]

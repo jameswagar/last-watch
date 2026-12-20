@@ -24,7 +24,13 @@ class Matching(unittest.TestCase):
             g.ingest_connections(db, 'linkedin', 'connection', [('Roderick Fenimore', 'roderick')])
             g.crossref(db)
             key = ('linkedin', 'roderick', 'roderick fennimore')
-            self.assertIn('Roderick Fenimore', view.page(db))
+            candidate = discovery.Candidate('linkedin', 'roderick', 'roderick', 'Roderick Fenimore', '<Bio>')
+            discovery.suggest(db, key[2], candidate, 'name_search', 'fixture', NOW)
+            html = view.page(db)
+            self.assertIn('Roderick Fenimore', html)
+            self.assertIn('LinkedIn · Already connected', html)
+            self.assertIn('Profile bio', html)
+            self.assertIn('&lt;Bio&gt;', html)
             view.save(db, key, 'confirm', 'Roderick Fenimore')
             g.crossref(db)
             self.assertEqual(db.execute('select tier from link').fetchone(), ('id',))
@@ -74,6 +80,15 @@ class Matching(unittest.TestCase):
                 g.ingest_contacts(db,[('1','Someone Example')],'fixture')
                 g.ingest_connections(db,'x','following',[('Someone Exampl','someone')])
                 g.crossref(db)
+            history = Path(tmp) / 'Pilot/history.sqlite3'
+            history.parent.mkdir()
+            with closing(sqlite3.connect(history)) as db, db:
+                db.execute('CREATE TABLE history (platform, url, actor, at, text)')
+                db.executemany('INSERT INTO history VALUES (?, ?, ?, ?, ?)', [
+                    ('x', 'old', 'someone', '2026-12-01', 'Old post'),
+                    ('x', 'new', 'someone', '2026-12-02', '<Latest post>'),
+                    ('x', 'other', 'someoneelse', '2026-12-03', 'Wrong profile'),
+                ])
             origin = 'https://private.example'
             with ThreadingHTTPServer(('127.0.0.1',0),view.handler(graph,lock,'owner',origin)) as server:
                 t = Thread(target=server.serve_forever,daemon=True)
@@ -88,6 +103,10 @@ class Matching(unittest.TestCase):
                     self.assertEqual(call('GET','/matching')[0],403)
                     status,html = call('GET','/matching?view=pending',auth)
                     self.assertEqual(status,200)
+                    self.assertIn('X · You follow this account', html)
+                    self.assertIn('Recent post', html)
+                    self.assertIn('&lt;Latest post&gt;', html)
+                    self.assertNotIn('Wrong profile', html)
                     token = re.search('name="token" value="([^"]+)"',html)[1]
                     body = urlencode(dict(token=token,platform='x',account='someone',contact='someone example',decision='confirm'))
                     headers = {**auth,'Content-Type':'application/x-www-form-urlencoded'}
@@ -175,6 +194,25 @@ class Discovery(unittest.TestCase):
             def go(call, auth, origin):
                 self.assertIn('Not yet connected (3)', call('GET', '/matching', auth)[1])
             self.run_server(tmp, go)
+
+    def test_first_contact_and_email_name_in_matching(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(g.connect(seeded(tmp))) as db:
+            root = Path(tmp)
+            review = view.read_review(root)
+            review['people'][0].update(first_contact_source='Email', email_name='Jane Example',
+                                       first_contact_mailboxes=['work@example.org'])
+            people = view.unconnected_people(db, root, frozenset(), review)
+            for section in ('suggested', 'unconnected'):
+                html = view.page(db, section=section, people=people, review=review)
+                self.assertIn('<h3>Jane Example <small>(Jane Doe)</small></h3>', html)
+                self.assertIn('First recorded contact 2026-12-09 via Email · work@example.org', html)
+                self.assertIn('Jane Doe', html)
+            review['people'][0].update(first_contact_source='iMessage', first_contact_mailboxes=[])
+            html = view.page(db, section='suggested', review=review)
+            self.assertIn('First recorded contact 2026-12-09 via iMessage</p>', html)
+            review['people'][0]['first_contact_source'] = 'Beeper'
+            html = view.page(db, section='suggested', review=review)
+            self.assertIn('First recorded contact 2026-12-09 · Messaging service unavailable', html)
 
     def test_profile_urls(self):
         self.assertEqual(discovery.profile_url('tiktok', 'ada'), 'https://www.tiktok.com/@ada')

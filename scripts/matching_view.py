@@ -53,6 +53,35 @@ def active_accounts(history):
         return set(db.execute('SELECT DISTINCT platform, actor FROM history'))
 
 
+def recent_post_snippets(history):
+    """Latest saved nonblank post for each dashboard account."""
+    if not history.is_file():
+        return {}
+    with closing(sqlite3.connect(history.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        return {(platform, actor): text for platform, actor, text in db.execute(
+            """SELECT platform, actor, text FROM (
+                SELECT platform, actor, substr(trim(text), 1, 281) AS text,
+                    row_number() OVER (PARTITION BY platform, actor ORDER BY at DESC, url) AS position
+                FROM history WHERE trim(text) <> ''
+            ) WHERE position = 1""")}
+
+
+def network_status(platform, relations):
+    labels = {'connection': 'Already connected', 'friend': 'Already friends',
+              'following': 'You follow this account', 'follower': 'Follows you',
+              'mutual': 'Mutual follow'}
+    seen = set((relations or '').split(','))
+    return ' · '.join([network_name(platform), *(label for relation, label in labels.items() if relation in seen)])
+
+
+def profile_snippet(text, label):
+    text = ' '.join(text.split())
+    if not text:
+        return ''
+    excerpt = text[:280].rstrip() + ('…' if len(text) > 280 else '')
+    return f'<p class="muted"><strong>{label}</strong><br>{e(excerpt)}</p>'
+
+
 def is_active(link, active):
     platform, account = link
     return (platform, account_key(platform, account)) in active
@@ -147,25 +176,51 @@ def suggestion_card(s, token, view):
     hidden = ''.join(f'<input type="hidden" name="{k}" value="{e(v)}">' for k, v in
                      (('token',token),('action','suggest'),('platform',s['platform']),('account',s['account']),
                       ('contact',s['contact_norm']),('view',view)))
-    bio = f'<p class="muted">{e(s["bio"])}</p>' if s['bio'] else ''
-    return (f'<article><small>{e(network_name(s["platform"]))} · {link}</small>'
+    bio = profile_snippet(s['bio'], 'Profile bio')
+    return (f'<article><small>{e(network_status(s["platform"], s.get("relations")))} · {link}</small>'
             f'<dl><div><dt>Profile name</dt><dd>{e(s["display_name"] or s["handle"])}</dd></div></dl>{bio}'
             f'<p class="muted">{e(s["evidence"])}</p>'
             f'<form method="post" action="{PATH}">{hidden}<div><button name="decision" value="confirm">Confirm and watch</button> '
             '<button name="decision" value="reject">Not them</button></div></form></article>')
 
 
-def suggestions_section(db, token, suggestions, view='suggested'):
+def contact_context(person):
+    day = person.get('first_contact')
+    if not day:
+        return ''
+    source = person.get('first_contact_source')
+    if source == 'Beeper':
+        return f'<p class="muted">First recorded contact {e(day)} · Messaging service unavailable</p>'
+    via = f' via {e(source)}' if source else ' · Source unavailable'
+    if source == 'Email':
+        accounts = person.get('first_contact_mailboxes') or []
+        via += ' · ' + (e(', '.join(accounts)) if accounts else 'Mailbox unavailable')
+    return f'<p class="muted">First recorded contact {e(day)}{via}</p>'
+
+
+def contact_name(name, person):
+    email_name = person.get('email_name')
+    if email_name and g.norm(email_name) != g.norm(name):
+        return f'{e(email_name)} <small>({e(name)})</small>'
+    return e(email_name or name)
+
+
+def suggestions_section(db, token, suggestions, contacts, view='suggested'):
     names = {n: c for n, c in db.execute("SELECT norm, MIN(name) FROM contact GROUP BY norm")}
     by_person = {}
     for s in suggestions:
         by_person.setdefault(s['contact_norm'], []).append(s)
-    cards = ''.join(f'<section><h3>{e(names.get(n, n))}</h3>' + person_form(n, token, view) + ''.join(suggestion_card(s, token, view) for s in found) + '</section>'
-                    for n, found in by_person.items())
-    return cards or '<p>No suggested accounts.</p>'
+    cards = []
+    for norm, found in by_person.items():
+        person = contacts.get(norm, {})
+        name = contact_name(names.get(norm, norm), person)
+        accounts = ''.join(suggestion_card(s, token, view) for s in found)
+        cards.append(f'<section><h3>{name}</h3>{contact_context(person)}'
+                     f'{person_form(norm, token, view)}{accounts}</section>')
+    return ''.join(cards) or '<p>No suggested accounts.</p>'
 
 
-def not_connected_section(token, people, suggestions):
+def not_connected_section(token, people, suggestions, contacts):
     if people is None:
         return '<p>No people list yet. It appears after the first weekly relationship audit.</p>'
     by_person = {}
@@ -175,7 +230,10 @@ def not_connected_section(token, people, suggestions):
     for p in people:
         found = by_person.get(p['norm'])
         body = ''.join(suggestion_card(s, token, 'unconnected') for s in found) if found else '<p class="muted">Nothing found yet.</p>'
-        out.append(f'<section><h3>{e(p["name"])}</h3><p class="muted">First contact {e(p["first_contact"])}</p>{person_form(p["norm"], token, "unconnected")}{body}</section>')
+        person = contacts.get(p['norm'], p)
+        name = contact_name(p['name'], person)
+        out.append(f'<section><h3>{name}</h3>{contact_context(person)}'
+                   f'{person_form(p["norm"], token, "unconnected")}{body}</section>')
     return ''.join(out) or '<p>Everyone you talk to is connected somewhere.</p>'
 
 
@@ -184,11 +242,26 @@ def matching_filter(db, review, dismissed):
     return lambda norm: norm not in dismissed and (eligible is None or norm in eligible)
 
 
-def page(db, token='', section='pending', saved=False, active=frozenset(), people=None, settings_html='', warning='', look=('classic', '1'), review=None):
+def page(db, token='', section='pending', saved=False, active=frozenset(), people=None, settings_html='', warning='', look=('classic', '1'), review=None, snippets=None):
     """One Matching view, wearing `look` = (edition, text size) from reading_edition.prefs."""
+    contacts = {}
+    ambiguous = set()
+    for person in (review or {}).get('people', []):
+        norm = g.norm(person['name'])
+        if norm in contacts:
+            ambiguous.add(norm)
+        contacts[norm] = person
+    for norm in ambiguous:
+        del contacts[norm]
     dismissed = connected.dismissed_norms(db)
     eligible = matching_filter(db, review, dismissed)
-    suggestions = [s for s in discovery.pending(db) if eligible(s['contact_norm'])]
+    relations = {(platform, account): value for platform, account, value in db.execute(
+        'SELECT platform, account, GROUP_CONCAT(DISTINCT relation) FROM connection GROUP BY platform, account')}
+    suggestions = [dict(s, relations=relations.get((s['platform'], s['account'])))
+                   for s in discovery.pending(db) if eligible(s['contact_norm'])]
+    bios = {(platform, account): bio for platform, account, bio in db.execute(
+        "SELECT platform, account, MIN(bio) FROM suggestion WHERE trim(bio) <> '' GROUP BY platform, account")}
+    snippets = snippets or {}
     records = [r for r in rows(db, active) if r[3] != 'pending' or eligible(r[2])]
     fixes = corrections.listing(db)
     tabs = [('pending','Needs review'),('confirm','Confirmed'),('reject','Not a match')]
@@ -212,8 +285,11 @@ def page(db, token='', section='pending', saved=False, active=frozenset(), peopl
         name = (f'<label>Display name (optional) <input name="display" maxlength="120" value="{e(display or "")}" placeholder="{e(contact)}"></label>'
                 if section=='pending' else f'<p>Display name: {e(display or contact)}</p>')
         evidence = EVIDENCE.get(tier, '') if section=='pending' else 'Saved decision.'
-        cards.append(f'<article><small>{e(network_name(site))} · {e(relation or "not in latest snapshot")}</small><dl>'
-                     f'<div><dt>Your contact</dt><dd>{e(contact)}</dd></div><div><dt>Social profile</dt><dd>{link}</dd></div></dl>'
+        bio = profile_snippet(bios.get((site, account), ''), 'Profile bio')
+        post = profile_snippet(snippets.get((site, account_key(site, account)), ''), 'Recent post')
+        cards.append(f'<article><small>{e(network_status(site, relation))}</small><dl>'
+                     f'<div><dt>Your contact</dt><dd>{contact_name(contact, contacts.get(norm, {}))}</dd></div><div><dt>Social profile</dt><dd>{link}</dd></div></dl>'
+                     f'{bio or post}{contact_context(contacts.get(norm, {}))}'
                      f'<p class="muted">{e(evidence)}<br>Contact source: {e(sources or "not in current graph")} · Social snapshot: {e((observed or "unknown")[:10])}</p>'
                      f'<form method="post" action="{PATH}">{hidden}{name}<div>{actions}</div></form>'
                      f'{person_form(norm, token, section) if section == "pending" else ""}</article>')
@@ -222,9 +298,9 @@ def page(db, token='', section='pending', saved=False, active=frozenset(), peopl
     if section == 'names':
         content = names_section(db, token, fixes)
     elif section == 'suggested':
-        content = suggestions_section(db, token, suggestions)
+        content = suggestions_section(db, token, suggestions, contacts)
     elif section == 'unconnected':
-        content = not_connected_section(token, people, suggestions)
+        content = not_connected_section(token, people, suggestions, contacts)
     elif section == 'dismissed':
         names = dict(db.execute('SELECT norm, MIN(name) FROM contact GROUP BY norm'))
         content = ''.join(f'<article><h3>{e(names.get(norm, norm))}</h3>'
@@ -439,7 +515,10 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
             with closing(sqlite3.connect(graph.resolve().as_uri()+'?mode=ro', uri=True)) as db:
                 review = read_review(data)
                 people = unconnected_people(db, data, names, review)
-                self.respond(status,page(db,token,section,saved,active_accounts(history),people,settings_html or '',warning,(edition, size),review),cookies=cookies)
+                snippets = recent_post_snippets(history) if section == 'pending' else None
+                html = page(db, token, section, saved, active_accounts(history), people, settings_html or '',
+                            warning, (edition, size), review, snippets)
+                self.respond(status, html, cookies=cookies)
 
         def recent(self):
             try:

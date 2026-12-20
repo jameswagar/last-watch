@@ -96,7 +96,7 @@ def extract(start,end,beeper='BeeperTexts/index.db',godwit='Godwit/godwit.db'):
             record=result['peers'].setdefault(key,{'names':[],'aliases':[key]})
             if name and name not in record['names']: record['names'].append(name)
             eid=digest('mail',mid.strip().casefold()) if mid and mid.strip() else digest('mail-local',acct,str(local_id),str(ts),result['host'])
-            result['events'].append([eid,key,ts,int(bool(outbound)),'Email'])
+            result['events'].append([eid,key,ts,int(bool(outbound)),'Email',acct])
         conn.close()
     else:
         result['coverage']['mail']=[]

@@ -56,28 +56,42 @@ def rank(datasets, calendars, start, end, ledger=None, decided=frozenset()):
                 merge(key, a)
     groups = defaultdict(lambda: {'names': Counter(), 'keys': set(), 'days': [set(), set()], 'months': [set(), set()],
                                   'nets': Counter(), 'event_ct': [0, 0], 'latest': 0, 'earliest': 0, 'recent': 0,
-                                  'social': Counter(), 'acct': set()})
+                                  'social': Counter(), 'acct': set(), 'email_names': Counter()})
     for ds in datasets:
         for key, p in ds['peers'].items():
             g = groups[find(key)]
             g['names'].update(p['names'])
+            if key.startswith('email:'):
+                g['email_names'].update(p['names'])
             g['keys'].add(key)
             g['acct'].update(p['aliases'])
     unique = {}
+    mailboxes = defaultdict(set)
     for ds in datasets:
+        account = ds.get('coverage', {}).get('account')
         for event in ds['events']:
-            old = unique.setdefault(event[0], event)
-            if old[0] == event[0] and find(old[1]) != find(event[1]):
-                unique[event[0]] = min(old, event, key=lambda x: (x[3], x[1]))
-    for eid, key, ts, dr, net in unique.values():
-        g = groups[find(key)]
+            eid, key, ts, dr, net = event[:5]
+            root = find(key)
+            if net == 'Email':
+                mailbox = event[5] if len(event) > 5 else account
+                if mailbox:
+                    mailboxes[eid, root].add(mailbox)
+            old = unique.setdefault(eid, event)
+            if find(old[1]) != root:
+                unique[eid] = min(old, event, key=lambda x: (x[3], x[1]))
+    for event in unique.values():
+        eid, key, ts, dr, net = event[:5]
+        root = find(key)
+        g = groups[root]
         dt = datetime.fromtimestamp(ts, timezone.utc)
         g['days'][dr].add(dt.date().isoformat())
         g['months'][dr].add(dt.strftime('%Y-%m'))
         g['nets'][net] += 1
         g['event_ct'][dr] += 1
         g['latest'] = max(g['latest'], ts)
-        g['earliest'] = min(g['earliest'] or ts, ts)
+        if not g['earliest'] or (ts, net, eid) < (g['earliest'], g['first_source'], g['first_event']):
+            g['earliest'], g['first_source'], g['first_event'] = ts, net, eid
+            g['first_mailboxes'] = sorted(mailboxes.get((eid, root), ()))
         if end - ts < 365 * 86400:
             g['recent'] += 1
         if net in ('Facebook Messenger', 'Instagram DM'):
@@ -140,6 +154,7 @@ def rank(datasets, calendars, start, end, ledger=None, decided=frozenset()):
         if not kept:
             continue
         name = kept[0]
+        email_name = next((n for n, _ in g['email_names'].most_common() if n in kept), None)
         dm = sum(n for k, n in g['nets'].items() if k != 'Email')
         a, b = map(len, g['days'])
         ma, mb = map(len, g['months'])
@@ -153,6 +168,8 @@ def rank(datasets, calendars, start, end, ledger=None, decided=frozenset()):
         rows.append({'_key': key, 'n': name, 'aliases': kept, 'score': round(score, 2), 'days': [a, b],
                      'months': [ma, mb], 'bilateral_months': both_months, 'events': g['event_ct'],
                      'recent': g['recent'],
+                     'first_source': g['first_source'], 'email_name': email_name,
+                     'first_mailboxes': g['first_mailboxes'],
                      'first': datetime.fromtimestamp(g['earliest'], timezone.utc).date().isoformat(),
                      'last': datetime.fromtimestamp(g['latest'], timezone.utc).date().isoformat(),
                      'net': dict(g['nets']), 'social': dict(g['social']), 'identity_count': len(g['keys']),

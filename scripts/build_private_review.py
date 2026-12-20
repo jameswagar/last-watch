@@ -81,13 +81,18 @@ def build_people(direct, calendar, end, self_names=()):
     people = {}
     for pos, r in enumerate(direct):
         people[r['id']] = {'id':r['id'], 'name':r['n'], 'direct_months':r['bilateral_months'],
+                           'first_contact_source':r.get('first_source'), 'email_name':r.get('email_name'),
+                           'first_contact_mailboxes':r.get('first_mailboxes', []),
                            'first_contact':r['first'], 'last_contact':r['last'], 'social':list(r['social']),
                            'meetings':0, 'small_series':0,
                            'suggested':(pos < 12 and r['recent'] > 0) or (bool(r['social']) and r['recent'] > 0 and r['bilateral_months'] >= 2)}
     for pos, r in enumerate(calendar):
         c = people.setdefault(r['id'], {'id':r['id'],'name':r['name'],'direct_months':0,'social':[], 'suggested':False})
         c.update(meetings=r['meetings'], small_series=r['small_series'], last_meeting=r['last_meeting'])
-        c['first_contact'] = min(c.get('first_contact') or r['first_meeting'], r['first_meeting'])
+        if not c.get('first_contact') or r['first_meeting'] < c['first_contact']:
+            c['first_contact'] = r['first_meeting']
+            c['first_contact_source'] = 'Calendar'
+            c.pop('first_contact_mailboxes', None)
         if pos < 15 and r['small_series'] >= 8 and r['last_meeting'] >= local_day(end-365*86400):
             c['suggested'] = True
     for key in list(people):
