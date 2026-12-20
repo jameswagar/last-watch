@@ -15,9 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 data, origin = Path(sys.argv[1]), sys.argv[2]
 (data / 'Pilot').mkdir(mode=0o700)
 (data / 'Review').mkdir(mode=0o700)
-(data / 'Review/relationship-review.json').write_text(json.dumps({'people': [
-    {'id': 'carol', 'name': 'Carol Example', 'first_contact': '2026-12-13', 'last_contact': '2026-12-14'}
-]}))
+people = [{'id': 'carol', 'name': 'Carol Example', 'first_contact': '2026-12-13', 'last_contact': '2026-12-14'}]
+people += [{'id': f'scroll-{n}', 'name': f'Scroll Fixture {n:02}', 'first_contact': '2026-09-01',
+            'last_contact': '2026-09-02'} for n in range(30)]
+(data / 'Review/relationship-review.json').write_text(json.dumps({'people': people}))
 with graph_store.connect(data / 'graph.db') as db:
     graph_store.ingest_contacts(db, [('a', 'Ada Example'), ('b', 'Bo Example')], 'test')
     graph_store.ingest_connections(db, 'facebook', 'friend', [('Ada Example', 'https://facebook.com/ada'), ('Bo Example', 'https://facebook.com/bo')], NOW)

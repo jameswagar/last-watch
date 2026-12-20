@@ -1,5 +1,7 @@
 """Owner-only Last Watch identity review, backed by the daily graph's overrides."""
 import argparse
+import base64
+import hashlib
 from contextlib import closing
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -36,6 +38,40 @@ SNOOZE = PATH + '/snooze'
 SNOOZE_PATHS = (SNOOZE, '/snooze')
 ROOT = Path(__file__).resolve().parents[1]
 VIEWS = ('suggested','unconnected','pending','confirm','reject','names','settings','dismissed')
+
+
+DISMISS_SCROLL_SCRIPT = """(() => {
+  const key = 'last-watch-matching-dismiss-scroll';
+  document.addEventListener('submit', event => {
+    const button = event.submitter;
+    const target = event.target.elements.namedItem('return_to');
+    if (!target || !button || button.value !== 'dismiss_person') return;
+    try {
+      sessionStorage.setItem(key, JSON.stringify({
+        target: target.value, top: button.getBoundingClientRect().top
+      }));
+    } catch {} // The redirect still has an anchor when browser storage is unavailable.
+  });
+  window.addEventListener('pageshow', () => {
+    let saved;
+    try {
+      saved = JSON.parse(sessionStorage.getItem(key));
+      sessionStorage.removeItem(key);
+    } catch {
+      return;
+    }
+    if (!saved || !Number.isFinite(saved.top)
+        || new URLSearchParams(location.search).get('saved') !== '1'
+        || location.hash !== '#' + encodeURIComponent(saved.target)) return;
+    const button = document.getElementById(saved.target)?.querySelector('button[value="dismiss_person"]');
+    if (!button) return;
+    requestAnimationFrame(() => {
+      window.scrollBy(0, button.getBoundingClientRect().top - saved.top);
+      button.focus({preventScroll: true});
+    });
+  });
+})();"""
+DISMISS_SCROLL_HASH = base64.b64encode(hashlib.sha256(DISMISS_SCROLL_SCRIPT.encode()).digest()).decode()
 
 
 EVIDENCE = {
@@ -325,12 +361,13 @@ def page(db, token='', section='pending', saved=False, active=frozenset(), peopl
                           for norm in sorted(dismissed)) or '<p>No dismissed people.</p>'
     elif section == 'settings':
         content = settings_html
+    scroll_script = f'<script>{DISMISS_SCROLL_SCRIPT}</script>' if section == 'unconnected' else ''
     html_class, body_class = reading_edition.classes(*look)
     return f'''<!doctype html><html lang="en" class="{html_class}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Matching · Last Watch</title><style>{reading_edition.STYLE}
 :root{{color-scheme:light dark}}body{{font:1rem system-ui;max-width:54rem;margin:2rem auto;padding:0 1rem;line-height:1.55}}a{{color:LinkText}}nav{{display:flex;flex-wrap:wrap;gap:.8rem}}[aria-current]{{font-weight:bold}}article{{border:1px solid GrayText;border-radius:.55rem;margin:1rem 0;padding:1rem}}dl{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.8rem}}dt,small,.muted{{color:GrayText}}dd{{margin:0;font-size:1.15rem;font-weight:600}}form div{{margin-top:.55rem}}input,button{{font:inherit;padding:.35rem .65rem;margin:.15rem}}input{{max-width:90%}}{settings_view.STYLE}.paper-edition main>article:nth-of-type(n),.paper-edition fieldset{{padding:1rem;border:1px solid var(--rule);border-radius:2px;max-width:none}}.paper-edition small,.paper-edition dt,.paper-edition .muted,.paper-edition label,.paper-edition legend,.paper-edition table,.paper-edition form{{font-family:system-ui}}.paper-edition input:not([type=checkbox]):not([type=radio]),.paper-edition textarea,.paper-edition select{{background:transparent;color:var(--ink);border:1px solid var(--rule);border-radius:2px}}.paper-edition td,.paper-edition th{{border-color:var(--rule)}}
 </style><body class="{body_class}"><main>{reading_edition.nav(*look, keep=f'view={section}')}<p><a href="/">← Last Watch feed</a></p><h1>Matching</h1><p>Review suggested accounts, spelling matches and names here. Confirming a suggested account also adds the person to Watch.</p>
-<nav aria-label="Matching status">{nav}</nav>{notice}{content}</main></body></html>'''
+<nav aria-label="Matching status">{nav}</nav>{notice}{content}</main>{scroll_script}</body></html>'''
 
 
 def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=None):
@@ -352,14 +389,17 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
         def log_message(self, *_):
             pass
 
-        def respond(self, status, body='', location=None, kind='text/html; charset=utf-8', cookies=()):
+        def respond(self, status, body='', location=None, kind='text/html; charset=utf-8', cookies=(), dismiss_scroll=False):
             data = body.encode()
             self.send_response(status)
             self.send_header('Content-Type',kind)
             for cookie in cookies:
                 self.send_header('Set-Cookie', cookie)
             self.send_header('Cache-Control','private, no-store')
-            self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+            policy = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+            if dismiss_scroll:
+                policy += f"; script-src 'sha256-{DISMISS_SCROLL_HASH}'"
+            self.send_header('Content-Security-Policy', policy)
             self.send_header('X-Content-Type-Options','nosniff')
             self.send_header('Referrer-Policy','same-origin')
             self.send_header('Content-Length',str(len(data)))
@@ -556,7 +596,7 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
                 snippets = recent_post_snippets(history) if section == 'pending' else None
                 html = page(db, token, section, saved, active_accounts(history), people, settings_html or '',
                             warning, (edition, size), review, snippets)
-                self.respond(status, html, cookies=cookies)
+                self.respond(status, html, cookies=cookies, dismiss_scroll=section == 'unconnected')
 
         def recent(self):
             try:

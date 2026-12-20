@@ -23,8 +23,10 @@ export async function withDashboard(run, refreshCommand = null) {
     const chunks = []; for await (const c of req) chunks.push(c);
     const headers = {'Tailscale-User-Login': 'owner'};
     for (const h of ['origin', 'content-type', 'cookie']) if (req.headers[h]) headers[h] = req.headers[h];
-    const r = await fetch(`http://127.0.0.1:${listener}${req.url}`, {method: req.method, headers, body: req.method === 'POST' ? Buffer.concat(chunks) : undefined});
+    const r = await fetch(`http://127.0.0.1:${listener}${req.url}`, {method: req.method, headers, redirect: 'manual', body: req.method === 'POST' ? Buffer.concat(chunks) : undefined});
     res.writeHead(r.status, {'Content-Type': r.headers.get('content-type') || 'text/plain',
+      ...(r.headers.has('location') ? {'Location': r.headers.get('location')} : {}),
+      ...(r.headers.has('content-security-policy') ? {'Content-Security-Policy': r.headers.get('content-security-policy')} : {}),
       ...(r.headers.getSetCookie().length ? {'Set-Cookie': r.headers.getSetCookie()} : {})});
     res.end(Buffer.from(await r.arrayBuffer()));
   });
