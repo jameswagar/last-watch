@@ -53,6 +53,32 @@ class RankTest(unittest.TestCase):
         rows, _, _, _ = rr.rank([ds], [], START, END)
         self.assertEqual(rows, [])
 
+    def test_email_role_inboxes_are_excluded_even_with_replies(self):
+        ds = dataset('a', {
+            'email:person@shop.example': (['Pat Agent'], []),
+            'email:tickets-182@shop.example': (['Pat Agent'], []),
+            'email:brand@shop.example': (['Shop Customer Support'], []),
+            'email:support@example.org': (['Ada Help'], []),
+            'email:billing@shop.example': (['Billing Team'], []),
+            'email:robot@shop.example': (['Shop Systems Inc.'], []),
+        })
+        for event in ds['events']:
+            event[4] = 'Email'
+        rows, _, _, _ = rr.rank([ds], [], START, END)
+        self.assertEqual([r['n'] for r in rows], ['Pat Agent'])
+
+    def test_role_mail_does_not_override_a_persons_messaging_identity(self):
+        role = 'email:agent@vendor.example'
+        ds = dataset('a', {role: (['Vendor Help Desk'], []),
+                           'beeper:1': (['Ada Example'], [role])})
+        for event in ds['events']:
+            if event[1] == role:
+                event[2] -= 100 * DAY
+                event[4] = 'Email'
+        rows, _, _, _ = rr.rank([ds], [], START, END)
+        self.assertEqual([(r['n'], r['first_source'], r['email_name']) for r in rows],
+                         [('Ada Example', 'iMessage', None)])
+
     def test_review_id_stays_when_a_smaller_key_joins_the_person_later(self):
         first = dataset('a', {'beeper:5': (['Ada Example'], [])})
         rows, _, updates, _ = rr.rank([first], [], START, END)

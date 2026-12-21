@@ -10,7 +10,38 @@ import re
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
+from relationship_extract import generic
+
 PHONE_OR_HANDLE = re.compile(r'^[@+]?\d{4,}|^\+\d|^[#@!]\w+:')
+
+ROLE_MAILBOX = re.compile(
+    r'^(?:tickets?|help[._-]?(?:desk|center)|customer[._-]?(?:care|service|success|support)'
+    r'|service[._-]?desk|invoices?|orders?|reservations?)(?:$|[._+-]|\d)',
+    re.IGNORECASE,
+)
+ROLE_LABEL = re.compile(
+    r'(?:^|\s)(?:support|help[ -]?desk|service desk|customer (?:care|service|success|support)'
+    r'|billing|ticketing|notifications|inc|llc|ltd|corp|corporation|gmbh)(?: team)?[.!]?$',
+    re.IGNORECASE,
+)
+
+
+def role_email_keys(datasets):
+    """Shared mailboxes and organization labels in saved email headers."""
+    names = defaultdict(set)
+    for dataset in datasets:
+        for key, peer in dataset['peers'].items():
+            if key.startswith('email:'):
+                names[key].update(name.strip() for name in peer['names'] if name.strip())
+    excluded = set()
+    for key, labels in names.items():
+        address = key.removeprefix('email:')
+        local, _, domain = address.partition('@')
+        if (generic(address) or ROLE_MAILBOX.match(local)
+                or domain.casefold().endswith(('.zendesk.com', '.freshdesk.com', '.helpscoutapp.com'))
+                or (labels and all(ROLE_LABEL.search(label) for label in labels))):
+            excluded.add(key)
+    return excluded
 
 
 def default_id(root):
@@ -34,6 +65,7 @@ def rank(datasets, calendars, start, end, ledger=None, decided=frozenset()):
     ledger: {identity key -> review id}. decided: review ids that already carry a user decision;
     when two decided people merge, the smaller id wins and a note is emitted.
     """
+    excluded_mail = role_email_keys(datasets)
     ledger = dict(ledger or {})
     uf = {}
 
@@ -51,26 +83,33 @@ def rank(datasets, calendars, start, end, ledger=None, decided=frozenset()):
 
     for ds in datasets:
         for key, p in ds['peers'].items():
+            if key in excluded_mail:
+                continue
             find(key)
             for a in p['aliases']:
-                merge(key, a)
+                if a not in excluded_mail:
+                    merge(key, a)
     groups = defaultdict(lambda: {'names': Counter(), 'keys': set(), 'days': [set(), set()], 'months': [set(), set()],
                                   'nets': Counter(), 'event_ct': [0, 0], 'latest': 0, 'earliest': 0, 'recent': 0,
                                   'social': Counter(), 'acct': set(), 'email_names': Counter()})
     for ds in datasets:
         for key, p in ds['peers'].items():
+            if key in excluded_mail:
+                continue
             g = groups[find(key)]
             g['names'].update(p['names'])
             if key.startswith('email:'):
                 g['email_names'].update(p['names'])
             g['keys'].add(key)
-            g['acct'].update(p['aliases'])
+            g['acct'].update(a for a in p['aliases'] if a not in excluded_mail)
     unique = {}
     mailboxes = defaultdict(set)
     for ds in datasets:
         account = ds.get('coverage', {}).get('account')
         for event in ds['events']:
             eid, key, ts, dr, net = event[:5]
+            if key in excluded_mail:
+                continue
             root = find(key)
             if net == 'Email':
                 mailbox = event[5] if len(event) > 5 else account
@@ -122,7 +161,8 @@ def rank(datasets, calendars, start, end, ledger=None, decided=frozenset()):
     for x in list(uf):
         members[find(x)].append(x)
 
-    notes, claimed, updates, by_root = [], set(), {}, {}
+    notes = [f'Excluded {len(excluded_mail)} shared or organization email identities.'] if excluded_mail else []
+    claimed, updates, by_root = set(), {}, {}
 
     def review_id(root):
         if root in by_root:
