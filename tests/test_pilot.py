@@ -720,6 +720,17 @@ class YouTubeChannels(unittest.TestCase):
 
 class Overflow(unittest.TestCase):
     """One prolific person or source does not bury everyone else (review #4)."""
+    def test_dashboard_capitalizes_lowercase_person_headings(self):
+        for name, expected in [('jeremy hill', 'Jeremy Hill'), ('Siobhán McDonald', 'Siobhán McDonald')]:
+            with self.subTest(name=name):
+                post = dict(person='fixture', name=name, platform='facebook', at=NOW,
+                            text='Hello', url='https://facebook.com/example/posts/1')
+                result = dict(generated_at=NOW, items=[], catch_up=[], coverage={},
+                              trending_status='No news.', collected_posts=[post])
+                html = pilot.dashboard(result, 1, [])
+                self.assertIn(f'<h3>{expected}</h3>', html)
+                self.assertIn('data-person="fixture"', html)
+
     def test_older_ordinary_posts_fold_behind_show_more_and_highlights_never_do(self):
         posts = [dict(person='robin', name='Robin', platform='thereal', at=f'2026-12-{day:02d}T12:00:00Z',
                       text=f'Lobby post {day}', url=f'https://hub.thereal.care/?post={day}') for day in range(1, 11)]

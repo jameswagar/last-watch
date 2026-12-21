@@ -419,8 +419,10 @@ def dashboard(result, matched_people, fresh_history, display_zone=DEFAULT_DISPLA
         folds = ' '.join(f'<button type="button" data-fold-network="{escape(net, quote=True)}" aria-expanded="true">{escape(network_name(net))} · {n}</button>'
                          for net, n in counts.items())
         until = f' data-snoozed-until="{escape(snoozed[person], quote=True)}"' if person in snoozed else ''
-        blocks.append(f'<section data-person-posts data-person="{escape(person, quote=True)}" data-person-name="{escape(rows[0]["name"], quote=True)}"{until}>'
-                      f'<header><h3>{escape(rows[0]["name"])}</h3>'
+        name = rows[0]['name']
+        display_name = name.title() if name.islower() else name
+        blocks.append(f'<section data-person-posts data-person="{escape(person, quote=True)}" data-person-name="{escape(display_name, quote=True)}"{until}>'
+                      f'<header><h3>{escape(display_name)}</h3>'
                       f'<p data-fold-bar><button type="button" data-fold-all aria-expanded="true">Collapse all</button> {folds}</p>'
                       f'{outreach_queue.PERSON_CONTROLS}'
                       f'{name_note}{outreach_queue.contact_links(routes.get(person))}</header>'
