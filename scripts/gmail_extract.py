@@ -188,12 +188,15 @@ def collect(fetcher, start, end, account, cache_path, own, pause=0.6, log=lambda
     return {'host': 'gmail:' + account, 'peers': peers, 'events': events, 'coverage': coverage}
 
 
-def service():
+def service(api_name="gmail", version="v1", *, home=None):
     api = Path(os.environ.get('LAST_WATCH_GOOGLE_API', Path.home() / '.hermes/skills/productivity/google-workspace/scripts/google_api.py'))
     spec = importlib.util.spec_from_file_location('gw', api)
     gw = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gw)
-    return gw.build_service('gmail', 'v1')
+    if home is not None:
+        gw.TOKEN_PATH = home / 'google_token.json'
+        gw.CLIENT_SECRET_PATH = home / 'google_client_secret.json'
+    return gw.build_service(api_name, version)
 
 
 def main(argv=None):
