@@ -271,6 +271,47 @@ def judged_text(post):
     return post['text'] + (f"\n\nShared article: {article['title']}" if article.get('title') else '')
 
 
+HTTP_MEANINGS = {
+    400: 'bad request', 401: 'unauthorized: key missing, invalid or expired',
+    402: 'payment required: out of credit or usage', 403: 'forbidden: key lacks access or is blocked',
+    404: 'not found: endpoint or model gone', 408: 'request timed out', 413: 'request too large',
+    422: 'request rejected as invalid', 429: 'rate limited or usage exhausted', 500: 'server error',
+    502: 'bad gateway', 503: 'service unavailable or overloaded', 504: 'gateway timed out',
+}
+STATUS_PATTERNS = (
+    re.compile(r'^(?:HTTPError:[ \t]*)?HTTP(?: Error | status(?: code)?[ =:]+|/\d+(?:\.\d+)?[ \t]+|[ \t]+)([45][0-9]{2})(?=[: \t]|$)', re.I),
+    re.compile(r'^(?:RuntimeError:[ \t]*)?Jev rate limited \((429)\)(?=\.|[ \t]|$)', re.I),
+)
+ERROR_CLASSES = frozenset({
+    'HTTPError', 'URLError', 'TimeoutError', 'OSError', 'KeyError', 'ValueError', 'TypeError',
+    'RuntimeError', 'JSONDecodeError', 'UnicodeDecodeError', 'ConnectionError',
+    'ConnectionResetError', 'ConnectionRefusedError', 'ConnectionAbortedError',
+    'BrokenPipeError', 'PermissionError', 'FileNotFoundError',
+})
+
+
+def summarize_error(raw):
+    """Report a recognized HTTP status or a known exception class without logging details."""
+    if not isinstance(raw, str):
+        return 'unknown error'
+    line = raw.partition('\n')[0].strip()
+    for pattern in STATUS_PATTERNS:
+        found = pattern.match(line)
+        if found:
+            code = int(found.group(1))
+            meaning = HTTP_MEANINGS.get(code, 'client error' if code < 500 else 'server error')
+            return f'HTTP {code} ({meaning})'
+    error_class = line.partition(':')[0].strip()
+    return error_class if error_class in ERROR_CLASSES else 'unknown error'
+
+
+def report_judgment(stats):
+    summary = f"Jev: {stats['live']} new, {stats['cached']} reused, {stats['pending']} pending"
+    if stats['error']:
+        summary += f": {stats['error']}"
+    print(summary, file=sys.stderr)
+
+
 def classify(post, now, cache, stats=None):
     if cache is not None and post['platform'] in JEV_SOURCES:
         judged = judge.judge(cache, judged_text(post), allow_live=stats is not None and not stats['error'])
@@ -280,7 +321,7 @@ def classify(post, now, cache, stats=None):
             return judged['label'], judged['tier']
         if stats is not None:
             if judged.get('error'):
-                stats['error'] = judged['error'].split(':', 1)[0]
+                stats['error'] = summarize_error(judged['error'])
             elif judged['tier'] != 'unjudged':
                 stats['live'] += 1
                 return judged['label'], judged['tier']
@@ -621,8 +662,7 @@ def main(argv=None):
     result = digest.build(items, now)
     if stats is not None:
         result['judgment'] = stats
-        print(f"Jev: {stats['live']} new, {stats['cached']} reused, {stats['pending']} pending"
-              + (f" ({stats['error']})" if stats['error'] else ''), file=sys.stderr)
+        report_judgment(stats)
     result['catch_up'] = digest.build(archive, now, limit=30)['items']
     fresh_history = [p for p in history if coverage.get(p['platform'],{}).get('status') in USABLE
                      or (p['platform'],p['url']) in profile_urls]
