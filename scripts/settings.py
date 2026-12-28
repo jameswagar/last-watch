@@ -42,6 +42,8 @@ FIELDS = dict((
     _f('new_contact_days', 'People', '"New contact" period', 'int', 30, 'Someone counts as new this many days after first contact.', 1, 365),
     _f('post_window_days', 'Dashboard', 'Post window', 'int', DEFAULT_WINDOW_DAYS, 'Days of posts collected and shown.', 7, 730),
     _f('dismiss_days', 'Dashboard', 'Dismissed posts kept', 'int', 30, 'Days a dismissed post stays findable before it is forgotten.', 1, 365),
+    _f('not_now_days', 'Dashboard', 'Ask again after Not now', 'int', 45,
+       'Days before someone you answered Not now is offered again under People you message but don\'t watch.', 1, 365),
     _f('display_timezone', 'Dashboard', 'Time zone', 'timezone', 'America/Los_Angeles', 'Time zone for post dates.'),
     _f('dashboard_url', 'Dashboard', 'Dashboard link', 'url', '', 'Link printed at the top of the email (https).'),
     _f('email_exclusions', 'Email', 'Exclude mailboxes from the relationship audit', 'emails', [],

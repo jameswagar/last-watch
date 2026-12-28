@@ -171,6 +171,40 @@ SCRIPT = '''(() => {
       .finally(() => { button.disabled = false; });
   });
 
+  // People you message but don't watch: a few at a time; the next one moves up as you decide.
+  const maybe = [...document.querySelectorAll('[data-watch-candidate]')];
+  const decided = new Set();
+  const drawWatch = () => {
+    const box = document.getElementById('watch-candidates');
+    if (!box) return;
+    let shown = 0;
+    for (const row of maybe) row.hidden = decided.has(row) || ++shown > Number(box.dataset.shown);
+    box.hidden = shown === 0;
+  };
+  const watchSaid = {
+    watch: name => 'Watching ' + name + '. Their profiles are read from the next refresh. ',
+    later: name => 'Not now: ' + name + '. You will be asked about them again in ' + document.getElementById('watch-candidates').dataset.laterDays + ' days. ',
+    skip: name => 'You will not be asked about ' + name + ' again. ',
+  };
+  document.addEventListener('click', e => {
+    const button = e.target.closest('[data-watch-decision]');
+    if (!button || !dismissToken) return;
+    const row = button.closest('[data-watch-candidate]');
+    const buttons = [...row.querySelectorAll('[data-watch-decision]')];
+    const fields = {contact: row.dataset.watchCandidate, decision: button.dataset.watchDecision};
+    for (const b of buttons) b.disabled = true;
+    post('dismiss', {action: 'watch_decide', ...fields}).then(() => {
+      decided.add(row);
+      drawWatch();
+      const next = maybe.slice(maybe.indexOf(row) + 1).find(r => !r.hidden) || maybe.find(r => !r.hidden);
+      if (next) next.querySelector('[data-watch-decision]').focus({preventScroll: true});
+      say(watchSaid[fields.decision](row.dataset.name), () => post('dismiss', {action: 'watch_undo', ...fields}).then(() => {
+        decided.delete(row);
+        drawWatch();
+        say('Undone for ' + row.dataset.name + '.');
+      }).catch(err => say(err.message)));
+    }).catch(err => say(err.message)).finally(() => { for (const b of buttons) b.disabled = false; });
+  });
   // Dismiss all: every post of this person's not yet dismissed, on the network filtered to, in one request.
   const dismissMany = (list, action) => post('dismiss', {action, posts: JSON.stringify(list.map(c => [c.dataset.network, c.dataset.url, c.dataset.name]))})
     .then(() => {
@@ -258,6 +292,14 @@ SCRIPT = '''(() => {
       for (const row of unconnected) {
         row.hidden = dismissedPeople.has(row.dataset.unconnectedPerson);
         row.querySelector('[data-dismiss-contact]').disabled = !Array.isArray(data.people);
+      }
+      if (Array.isArray(data.watchable)) {
+        const open = new Set(data.watchable);
+        for (const row of maybe) {
+          if (!open.has(row.dataset.watchCandidate)) decided.add(row);  // decided since the last run
+          for (const b of row.querySelectorAll('[data-watch-decision]')) b.disabled = false;
+        }
+        drawWatch();
       }
       dismissButtons(true);
       draw();

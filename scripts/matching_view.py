@@ -270,7 +270,7 @@ def watch_section(token, found, review):
                    f'<p>{links}</p>'
                    f'<form method="post" action="{PATH}">{hidden}<div><button name="decision" value="watch">Watch</button> '
                    '<button name="decision" value="later">Not now</button> <button name="decision" value="skip">Never</button></div></form></article>')
-    return ('<p class="muted">Same-name records can be different people. Nothing is watched until you choose Watch. Not now and Never both remove the person from this list.</p>'
+    return ('<p class="muted">Same-name records can be different people. Nothing is watched until you choose Watch. Not now asks again after the number of days chosen under Settings; Never does not ask again.</p>'
             + (''.join(out) or '<p>No candidates.</p>'))
 
 
@@ -483,7 +483,18 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
                         people = sorted(connected.dismissed_norms(db))
                 except sqlite3.Error:
                     return self.answer(503, error='Could not read dismissed people.')
-                self.answer(200, token=token, dismissed=[list(key) for key in rows], people=people)
+                self.answer(200, token=token, dismissed=[list(key) for key in rows], people=people, watchable=self.watchable())
+
+        def watchable(self):
+            """Who is still undecided, so a page from an earlier run hides the rest; None when that cannot be read."""
+            try:
+                names, exclusions, _, later_days = self.matching_settings()
+                review = matching_review(data, exclusions)
+                decided = json.loads(decisions_path.read_text()) if decisions_path.is_file() else {}
+                with closing(sqlite3.connect(graph.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+                    return [c['norm'] for c in watch_candidates.candidates(db, review or {}, decided, names, later_days=later_days)]
+            except (OSError, ValueError, sqlite3.Error):
+                return None
 
         def snoozed_list(self):
             rows = self.read_history(lambda db: snoozes.active(db, datetime.now(timezone.utc)), 'snoozed people')
@@ -539,13 +550,35 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
                 drop_lock(lock)
             return self.answer(200, ok=True)
 
+        def watch(self, action, norm, decision):
+            """Record or take back one Watch / Not now / Never choice made on the dashboard."""
+            if not take_lock(lock):
+                return self.answer(409, error='A refresh is running. Try again in a few minutes.')
+            try:
+                _, exclusions, _, later_days = self.matching_settings()
+                review = matching_review(data, exclusions) or {}
+                if action == 'watch_undo':
+                    watch_candidates.undo(decisions_path, review, norm, decision)
+                else:
+                    with closing(g.connect(graph)) as db:
+                        watch_candidates.apply(db, decisions_path, review, [norm], decision, later_days=later_days)
+            except ValueError:
+                return self.answer(409, error='That choice is out of date. Reload the page.')
+            except (OSError, sqlite3.Error):
+                return self.answer(503, error='Could not save. Try again.')
+            finally:
+                drop_lock(lock)
+            return self.answer(200, ok=True)
+
         def dismiss(self):
             """POST from the dashboard: dismiss or restore one post, or a JSON list of [platform, url, name] posts at once."""
-            data = self.form(('dismiss', 'restore', 'dismiss_person', 'restore_person'), limit=65536)
+            data = self.form(('dismiss', 'restore', 'dismiss_person', 'restore_person', 'watch_decide', 'watch_undo'), limit=65536)
             if data is None:
                 return
             if data['action'] in ('dismiss_person', 'restore_person'):
                 return self.dismiss_contact(data['action'], data.get('contact', ''))
+            if data['action'] in ('watch_decide', 'watch_undo'):
+                return self.watch(data['action'], data.get('contact', ''), data.get('decision', ''))
             try:
                 posts = json.loads(data['posts']) if 'posts' in data else [[data['platform'], data['url'], data.get('name','')]]
                 if not (isinstance(posts, list) and 0 < len(posts) <= 200
@@ -619,9 +652,9 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
         def matching_settings(self):
             try:
                 values = settings.load(data)
-                return self_names or frozenset(values['self_names']), values['beeper_exclusions'], ''
+                return self_names or frozenset(values['self_names']), values['beeper_exclusions'], '', values['not_now_days']
             except settings.SettingsError:
-                return self_names, (), 'The settings file is invalid. Fix it under Settings.'
+                return self_names, (), 'The settings file is invalid. Fix it under Settings.', watch_candidates.LATER_DAYS
 
         def show(self, section, status=200, saved=False, settings_html=None, query=None):
             # The look picked on the feed (cookies), or here through the switch's links (query), which is remembered.
@@ -629,13 +662,13 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
             if section == 'settings' and settings_html is None:
                 texts, errors = settings_view.current_texts(data)
                 settings_html = settings_view.form(texts, errors, token, PATH) + self.recent()
-            names, exclusions, warning = self.matching_settings()
+            names, exclusions, warning, later_days = self.matching_settings()
             with closing(sqlite3.connect(graph.resolve().as_uri()+'?mode=ro', uri=True)) as db:
                 review = matching_review(data, exclusions)
                 people = unconnected_people(db, data, names, review)
                 snippets = recent_post_snippets(history) if section == 'pending' else None
                 decided = json.loads(decisions_path.read_text()) if decisions_path.is_file() else {}
-                found = watch_candidates.candidates(db, review, decided, names) if review is not None else None
+                found = watch_candidates.candidates(db, review, decided, names, later_days=later_days) if review is not None else None
                 html = page(db, token, section, saved, active_accounts(history), people, settings_html or '',
                             warning, (edition, size), review, snippets, found)
                 self.respond(status, html, cookies=cookies, dismiss_scroll=section == 'unconnected')
@@ -736,7 +769,8 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
             try:
                 with closing(g.connect(graph)) as db:
                     if action == 'watch_decide':
-                        watch_candidates.apply(db, decisions_path, matching_review(graph.parent, self.matching_settings()[1]), [person_norm], decision)
+                        watch_candidates.apply(db, decisions_path, matching_review(graph.parent, self.matching_settings()[1]), [person_norm], decision,
+                                               later_days=self.matching_settings()[3])
                     elif action in ('dismiss_person', 'restore_person'):
                         save_person_dismissal(db, action, person_norm, read_review(graph.parent))
                     elif action == 'correct':

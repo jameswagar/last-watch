@@ -17,10 +17,18 @@ import fb_time
 import graph_store
 import last_watch as lw
 import settings
+import watch_candidates
 
 ROOT = Path(__file__).resolve().parent
 NETWORKS = ('facebook', 'instagram', 'bluesky', 'linkedin', 'x', 'tiktok')
 BROWSER_NETWORKS = ('instagram', 'linkedin', 'x', 'tiktok')  # read by browser_collector.mjs; accounts come from the graph, Instagram's also from Beeper
+
+# People you message but do not watch: a small look at their latest posts, for the dashboard's Watch / Not now / Never list.
+PREVIEW_ORDER = ('linkedin', 'instagram', 'facebook', 'x', 'tiktok', 'bluesky')
+PREVIEWS_PER_RUN = 10
+PREVIEW_EVERY = timedelta(days=7)
+PREVIEW_POSTS = 2
+PREVIEW_WINDOW = timedelta(days=365)  # someone who posts rarely still has a latest post
 
 
 def read_db(path):
@@ -167,6 +175,43 @@ def browser_sample(target, raw, cutoff=None):
     return covered, recent
 
 
+def read_profile(target, cutoff, now, tmp, port, profile):
+    """Read one profile live: its coverage row and the posts since `cutoff`. A failure is a row saying so, never an exception."""
+    site, account = target['platform'], target['account']
+    checked = lw.iso(now)
+    capture, request = tmp / 'result.json', tmp / 'targets.json'
+    try:
+        if site == 'facebook':
+            subprocess.run(['node',str(ROOT/'facebook_feed.mjs'),'--port',str(port),'--url',account,'--scrolls','6','--out',str(capture)],check=True,timeout=100,capture_output=True)
+            return facebook_sample(target, lw.load(capture))
+        if site in BROWSER_NETWORKS:
+            request.write_text(json.dumps([{'platform':site,'account':account,'person':target['name']}]))
+            subprocess.run(['node',str(ROOT/'browser_collector.mjs'),'--attach',str(port),'--profile',str(profile),'--targets',str(request),'--out',str(capture),'--posts-per-profile','5','--pace-ms','0'],check=True,timeout=100,capture_output=True)
+            return browser_sample(target, lw.load(capture), cutoff)
+        collected = [dict(p,platform=site,at=lw.iso(lw.stamp(p['at']))) for p in lw.bsky_posts(account, cutoff,5) if p['text'] and lw.stamp(p['at'])<=now]
+        return summarize(target,collected,checked,'no-posts-returned'), collected
+    except (ValueError, OSError, KeyError, subprocess.SubprocessError) as exc:
+        print(f"{site}: {type(exc).__name__}")
+        return summarize(target, [], checked, 'unavailable'), []
+
+
+def preview_targets(candidates, previews, now):
+    """Profiles due a look for people you might watch: most recently contacted first, and everyone's first account before
+    anyone's second. An account read within PREVIEW_EVERY is not due; a network with two accounts for a person is not certain."""
+    ranked = []
+    for order, c in enumerate(sorted(candidates, key=lambda c: c['last_contact'], reverse=True)):
+        by_site = defaultdict(list)
+        for site, account in c['accounts']:
+            by_site[site].append(account)
+        certain = [(site, by_site[site][0]) for site in PREVIEW_ORDER if len(by_site[site]) == 1
+                   and (site != 'facebook' or fb_key(by_site[site][0]))]
+        for turn, (site, account) in enumerate(certain):
+            seen = previews.get((c['norm'], site, account))
+            if not seen or lw.stamp(seen['checked_at']) <= now - PREVIEW_EVERY:
+                ranked.append((turn, order, dict(id=c['norm'], name=c['name'], platform=site, account=account)))
+    return [target for _, _, target in sorted(ranked, key=lambda r: r[:2])]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     for arg in ('review', 'decisions', 'graph', 'beeper', 'out'):
@@ -177,6 +222,9 @@ def main(argv=None):
     ap.add_argument('--network', action='append', choices=NETWORKS)
     ap.add_argument('--person', action='append', help='Prioritize these exact Watch names in this batch')
     ap.add_argument('--profile', type=Path, required=True)
+    ap.add_argument('--self-name', action='append', default=[], help='Your own name; never previewed as someone to watch (repeat)')
+    ap.add_argument('--not-now-days', type=int, default=watch_candidates.LATER_DAYS,
+                    help='Offer someone again this many days after Not now (default: %(default)s)')
     ap.add_argument('--window-days', type=int, default=lw.DEFAULT_WINDOW_DAYS, help='Trailing window of posts to keep (default: %(default)s)')
     a = ap.parse_args(argv)
     if os.name == 'posix' and a.out.parent.stat().st_mode & 0o077:
@@ -188,10 +236,14 @@ def main(argv=None):
         identity = graph_store.norm(person['name'])
         last_contact[identity] = max(last_contact[identity], person.get('last_contact') or '')
     with closing(read_db(a.graph)) as graph, closing(read_db(a.beeper)) as beeper:
-        plan = targets(review, lw.load(a.decisions), graph, beeper)
+        decisions = lw.load(a.decisions)
+        plan = targets(review, decisions, graph, beeper)
+        maybe = watch_candidates.candidates(graph, review, decisions, frozenset(a.self_name), later_days=a.not_now_days)
     old = lw.load(a.out) if a.out.exists() else {'coverage': [], 'posts': []}
     coverage = {(r['platform'],r['account']): r for r in old['coverage'] if r['account']}
     posts = {(p['platform'],p['url']): p for p in old['posts']}
+    unwatched = {c['norm'] for c in maybe}  # decided or no longer linked: their preview goes
+    previews = {(r['norm'],r['platform'],r['account']): r for r in old.get('previews', []) if r['norm'] in unwatched}
     now = datetime.now(timezone.utc)
     cutoff = window_cutoff(now, a.window_days)
 
@@ -200,31 +252,19 @@ def main(argv=None):
         # A saved result is never used for a different person if the account mapping changes.
         report = [{**p, 'name': r['name']} if p['id']==r['id'] else r for p,r in zip(report,plan)]
         eligible = {(r['platform'], fb_key(r['account']) if r['platform']=='facebook' else r['account']) for r in report if r['account']}
-        lw.write_dashboard(a.out, json.dumps({'coverage':report,'posts':[p for p in posts.values() if (p['platform'],p['actor']) in eligible and lw.stamp(p['at']) >= cutoff]}, indent=2))
+        lw.write_dashboard(a.out, json.dumps({'coverage':report,'posts':[p for p in posts.values() if (p['platform'],p['actor']) in eligible and lw.stamp(p['at']) >= cutoff],
+                                               'previews': list(previews.values())}, indent=2))
 
     with tempfile.TemporaryDirectory() as tmp:
-        capture = Path(tmp) / 'result.json'
-        request = Path(tmp) / 'targets.json'
+        def read(target, since):
+            return read_profile(target, since, now, Path(tmp), a.port, a.profile)
+
         for site in a.network or NETWORKS:
             choices = [r for r in plan if r['platform']==site and r['account']]
             choices = profile_order(choices, coverage, last_contact, a.person or [])
             for target in choices[:a.per_network]:
                 account = target['account']
-                checked = lw.iso(now)
-                try:
-                    if site == 'facebook':
-                        subprocess.run(['node',str(ROOT/'facebook_feed.mjs'),'--port',str(a.port),'--url',account,'--scrolls','6','--out',str(capture)],check=True,timeout=100,capture_output=True)
-                        covered, collected = facebook_sample(target, lw.load(capture))
-                    elif site in BROWSER_NETWORKS:
-                        request.write_text(json.dumps([{'platform':site,'account':account,'person':target['name']}]))
-                        subprocess.run(['node',str(ROOT/'browser_collector.mjs'),'--attach',str(a.port),'--profile',str(a.profile),'--targets',str(request),'--out',str(capture),'--posts-per-profile','5','--pace-ms','0'],check=True,timeout=100,capture_output=True)
-                        covered, collected = browser_sample(target, lw.load(capture), cutoff)
-                    else:
-                        collected = [dict(p,platform=site,at=lw.iso(lw.stamp(p['at']))) for p in lw.bsky_posts(account, cutoff,5) if p['text'] and lw.stamp(p['at'])<=now]
-                        covered = summarize(target,collected,checked,'no-posts-returned')
-                except (ValueError, OSError, KeyError, subprocess.SubprocessError) as exc:
-                    covered, collected = summarize(target, [], checked, 'unavailable'), []
-                    print(f"{site}: {type(exc).__name__}")
+                covered, collected = read(target, cutoff)
                 if warnings := read_checks(covered, collected, coverage.get((site, account))):
                     covered['warnings'] = warnings
                 coverage[site,account] = covered
@@ -232,6 +272,15 @@ def main(argv=None):
                     posts[p['platform'],p['url']] = p
                 save()  # after every profile, so a run cut short keeps what it read
                 print(f"{site}: {covered['status']}, {len(collected)} posts, oldest {covered['oldest_seen'] or 'unknown'}",flush=True)
+        due = [t for t in preview_targets(maybe, previews, now) if not a.network or t['platform'] in a.network]
+        for target in due[:PREVIEWS_PER_RUN]:
+            covered, collected = read(target, now - PREVIEW_WINDOW)
+            key = (target['id'], target['platform'], target['account'])
+            newest = sorted(collected, key=lambda p: lw.stamp(p['at']), reverse=True)[:PREVIEW_POSTS]
+            previews[key] = dict(norm=target['id'], platform=target['platform'], account=target['account'], checked_at=covered['checked_at'],
+                                 status=covered['status'], posts=newest or previews.get(key, {}).get('posts', []))
+            save()
+            print(f"preview {target['platform']}: {covered['status']}, {len(newest)} posts",flush=True)
     save()
 
 

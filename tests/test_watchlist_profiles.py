@@ -197,12 +197,13 @@ class ReadDepth(unittest.TestCase):
 class Limits(unittest.TestCase):
     PLAN = [{'id': f'person {i}', 'name': f'Person {i}', 'platform': 'bluesky', 'account': f'did:{i}', 'status': 'not-checked'} for i in range(25)]
 
-    def run_main(self, d, plan, bsky, *extra):
+    def run_main(self, d, plan, bsky, *extra, candidates=()):
         os.chmod(d, 0o700)
         (d / 'review').write_text('{"people": []}')
         (d / 'decisions').write_text('{}')
         with mock.patch.object(watchlist, 'targets', return_value=plan), \
                 mock.patch.object(watchlist, 'read_db', side_effect=lambda p: sqlite3.connect(':memory:')), \
+                mock.patch.object(watchlist.watch_candidates, 'candidates', return_value=candidates), \
                 mock.patch.object(watchlist.lw, 'bsky_posts', side_effect=bsky), redirect_stdout(io.StringIO()):
             watchlist.main(['--review', str(d / 'review'), '--decisions', str(d / 'decisions'), '--graph', str(d / 'g'),
                             '--beeper', str(d / 'b'), '--out', str(d / 'out.json'), '--profile', str(d), *extra])
@@ -227,3 +228,30 @@ class Limits(unittest.TestCase):
             saved = json.loads((Path(d) / 'out.json').read_text())
         self.assertEqual([p['actor'] for p in saved['posts']], ['did:0'])
         self.assertEqual([r['status'] for r in saved['coverage']], ['sampled', 'not-checked', 'not-checked'])
+
+    def candidate(self, i, day):
+        return {'norm': f'cand {i}', 'name': f'Cand {i}', 'last_contact': f'2026-12-{day:02}', 'accounts': [('bluesky', f'did:c{i}')]}
+
+    def test_people_you_might_watch_get_a_bounded_look_kept_apart_from_watched_posts(self):
+        def bsky(account, *_):
+            at = datetime.now(timezone.utc)
+            return [{'platform': 'bluesky', 'actor': account, 'at': (at - timedelta(hours=n)).isoformat(), 'text': f'Post {n}', 'url': f'https://bsky.app/profile/{account}/post/{n}'} for n in (3, 1, 2)]
+        found = [self.candidate(i, i + 1) for i in range(watchlist.PREVIEWS_PER_RUN + 3)]
+        with tempfile.TemporaryDirectory() as d:
+            self.run_main(Path(d), [], bsky, candidates=found)
+            first = json.loads((Path(d) / 'out.json').read_text())
+            self.run_main(Path(d), [], bsky, candidates=found)
+            second = json.loads((Path(d) / 'out.json').read_text())
+            self.run_main(Path(d), [], bsky, candidates=found[:1])
+            third = json.loads((Path(d) / 'out.json').read_text())
+        self.assertEqual((first['coverage'], first['posts']), ([], []))
+        self.assertEqual(len(first['previews']), watchlist.PREVIEWS_PER_RUN)
+        self.assertNotIn('cand 0', [p['norm'] for p in first['previews']])                 # most recently contacted first
+        self.assertEqual([p['text'] for p in first['previews'][0]['posts']], ['Post 1', 'Post 2'])
+        self.assertEqual(len(second['previews']), len(found))                              # then the rest; nobody twice in a week
+        self.assertEqual([p['norm'] for p in third['previews']], ['cand 0'])               # decided people are dropped
+
+    def test_one_account_per_person_before_a_second_for_anyone(self):
+        two = {**self.candidate(1, 20), 'accounts': [('x', 'one'), ('linkedin', 'one'), ('instagram', 'a'), ('instagram', 'b'), ('thereal', '5')]}
+        got = watchlist.preview_targets([two, self.candidate(2, 10)], {}, datetime(2026, 12, 28, tzinfo=timezone.utc))
+        self.assertEqual([(t['id'], t['platform']) for t in got], [('cand 1', 'linkedin'), ('cand 2', 'bluesky'), ('cand 1', 'x')])  # two Instagram matches: not certain, skipped

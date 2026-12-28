@@ -36,6 +36,8 @@ import clean_links
 import connected
 import discovery
 import zeitgeist
+import watch_candidates
+import watch_prompt
 import watchlist
 
 PLATFORMS = ('facebook', 'bluesky', 'thereal', 'mastodon', 'youtube')
@@ -529,7 +531,7 @@ def dashboard(result, matched_people, fresh_history, display_zone=DEFAULT_DISPLA
 <title>Last Watch</title><style>:root{{color-scheme:light dark}}body{{font:1rem system-ui;max-width:50rem;margin:2rem auto;padding:0 1rem;line-height:1.5}}[data-person-posts]{{border:1px solid GrayText;border-radius:.65rem;margin:1rem 0;padding:.75rem 1rem}}[data-person-posts] header{{position:sticky;top:0;z-index:2;background:Canvas;color:CanvasText;padding-block:.4rem;border-block-end:1px solid GrayText}}[data-person-posts] header h3{{margin:0}}article[data-folded]{{display:none}}[data-fold-network]::before,[data-fold-all]::before{{content:"▾ "}}[data-fold-network][aria-expanded=false]::before,[data-fold-all][aria-expanded=false]::before{{content:"▸ "}}[data-fold-network],[data-fold-all]{{margin:.15rem;border-radius:1rem;padding:.2rem .6rem}}[data-person-posts] header p{{margin:.35rem 0 .75rem}}article{{border-block-start:1px solid GrayText;padding-block:.5rem}}li{{margin:.4rem 0}}h2{{margin-top:1.6rem}}[data-network-filter]{{margin:.2rem;border-radius:1rem;padding:.3rem .65rem}}[data-network-filter][aria-pressed=true]{{font-weight:bold;outline:1px solid currentColor}}</style></head>
 <body><main><h1>Last Watch</h1><nav aria-label="Last Watch"><a href="/matching">Matching</a></nav><p>Matched contacts: <strong>{matched_people}</strong> · Latest run: {escape(result['generated_at'])}{outreach_queue.REFRESH_NOW}</p>
 <p><label><input id="show-handled" type="checkbox"> Show handled and snoozed</label> · <label><input id="show-dismissed" type="checkbox"> Dismissed (<span id="dismissed-count">{sum(1 for p in ordered if (p['platform'], p['url']) in dismissed)}</span>)</label> · <label><input id="show-snoozed" type="checkbox"> Snoozed (<span id="snoozed-count">{sum(1 for person in groups if person in snoozed)}</span>)</label> · <label><input id="show-suggestions" type="checkbox"> Show suggested replies</label> · {outreach_queue.TAG_TOGGLE} <small>Handled and 24-hour snoozes are saved in this browser only; snoozed people are hidden on every device until the snooze ends. Dismiss holds on every device for {result.get('dismiss_days', dismissals.DEFAULT_DAYS)} days.</small> <span id="queue-notice" role="status"></span></p>
-{not_connected_section(result.get('not_connected', []))}<h2>Posts</h2><p>{len(ordered)} collected posts, grouped by person. People are ordered by their newest collected post. Post dates: {escape(display_zone)}. Coverage varies by network.</p><p>{escape(recent_status)}</p>
+{not_connected_section(result.get('not_connected', []))}{watch_prompt.section(result.get('watch_candidates', []), result.get('watch_posts', {}), display_zone, result.get('not_now_days', watch_candidates.LATER_DAYS))}<h2>Posts</h2><p>{len(ordered)} collected posts, grouped by person. People are ordered by their newest collected post. Post dates: {escape(display_zone)}. Coverage varies by network.</p><p>{escape(recent_status)}</p>
 <div role="group" aria-label="Filter by network">{filters}</div><p><label><input id="highlights-only" type="checkbox"> Highlights only</label></p>
 <p id="no-visible-posts" hidden>No posts match these filters.</p>{''.join(blocks)}{trends_html}
 {checks_html}<h2>Source coverage</h2><ul>{''.join(coverage)}</ul>{watch_html}
@@ -566,6 +568,8 @@ def main(argv=None):
     ap.add_argument('--review', type=Path, help='Relationship review file; with --decisions, flags new contacts not connected anywhere')
     ap.add_argument('--decisions', type=Path, help='Watch decisions file (skip/mute) read with --review')
     ap.add_argument('--new-days', type=int, default=30, help='A contact counts as new this many days after first contact (default: %(default)s)')
+    ap.add_argument('--not-now-days', type=int, default=watch_candidates.LATER_DAYS,
+                    help='Offer someone again this many days after Not now (default: %(default)s)')
     ap.add_argument('--dismiss-days', type=int, default=dismissals.DEFAULT_DAYS,
                     help='Dismissed posts stay findable this many days, then are forgotten (default: %(default)s)')
     ap.add_argument('--json', action='store_true')
@@ -629,6 +633,8 @@ def main(argv=None):
         review = lw.load(args.review) if args.review and args.review.is_file() else {'people': []}
         today = now.astimezone(ZoneInfo(args.display_timezone)).date()
         closeness = connected.closeness(review, today)
+        unwatched = (watch_candidates.candidates(graph, review, lw.load(args.decisions) if args.decisions.is_file() else {}, args.self_name, today, later_days=args.not_now_days)
+                     if flags_wanted else [])
         name_only = name_only_accounts(graph)
         if args.youtube:
             watch_youtube(people, args.youtube_channel)
@@ -731,7 +737,9 @@ def main(argv=None):
         for item in cards:
             item['route'] = routes.get(item['person'])
     if args.dashboard:
-        view = {**result, 'collected_posts': history, 'routes': routes, 'dismissed': dismissed, 'snoozed': snoozed, 'dismiss_days': args.dismiss_days}
+        view = {**result, 'collected_posts': history, 'routes': routes, 'dismissed': dismissed, 'snoozed': snoozed, 'dismiss_days': args.dismiss_days,
+                'not_now_days': args.not_now_days, 'watch_candidates': unwatched,  # the page only: never in the email or the saved result
+                'watch_posts': watch_prompt.latest_posts([p for p in history if (p['platform'], p['url']) not in dismissed], direct.get('previews', []))}
         page = dashboard(view, len({person for person, _ in people.values()}), fresh_history, args.display_timezone)
         repair_file = args.state.with_name('text-repairs.json')
         if repair_file.is_file():

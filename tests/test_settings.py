@@ -21,7 +21,7 @@ class Validate(unittest.TestCase):
 
     def test_ranges_hold_at_their_edges(self):
         for key, lo, hi in (('contact_window_weeks', 4, 1040), ('new_contact_days', 1, 365), ('post_window_days', 7, 730),
-                            ('dismiss_days', 1, 365), ('per_network', 1, 20), ('discover_cap', 1, 200),
+                            ('dismiss_days', 1, 365), ('not_now_days', 1, 365), ('per_network', 1, 20), ('discover_cap', 1, 200),
                             ('discover_recheck_days', 7, 365), ('discover_pause_seconds', 10, 120)):
             self.assertEqual(s.validate({key: lo})[key], lo)
             self.assertEqual(s.validate({key: hi})[key], hi)

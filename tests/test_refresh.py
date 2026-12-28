@@ -13,7 +13,7 @@ class Args:
         base = dict(data=Path('/d'), window_days=30, self_name=['Sam Owner'], bluesky_actor='me.bsky.social', per_network=3,
                     instagram=True, facebook=True, bluesky=False, port=9333, networks=None, display_timezone='America/Los_Angeles', skip_connections=False, beeper_index=Path('/b/index.db'),
                     email_to='me@example.org', dashboard_url='https://dashboard.example/', youtube_channel=[],
-                    new_days=30, dismiss_days=30, connection_days=7)
+                    new_days=30, dismiss_days=30, connection_days=7, not_now_days=45)
         base.update(kw)
         self.__dict__.update(base)
 
@@ -74,6 +74,9 @@ class Plan(unittest.TestCase):
     def test_new_contact_and_dismiss_periods_reach_the_pilot(self):
         pilot = next(s for s in refresh.plan(Args(new_days=14, dismiss_days=7), browser_up=True) if s.name == 'pilot')
         self.assertEqual(pilot.argv[pilot.argv.index('--new-days') + 1], '14')
+        for name in ('watchlist', 'pilot'):  # both offer the same people
+            step = next(s for s in refresh.plan(Args(not_now_days=60), browser_up=True) if s.name == name)
+            self.assertEqual(step.argv[step.argv.index('--not-now-days') + 1], '60')
         self.assertEqual(pilot.argv[pilot.argv.index('--dismiss-days') + 1], '7')
 
     def dry_run(self, data, *extra):

@@ -189,6 +189,14 @@ connected** section, the Matching page has a **Not yet connected** tab with the 
 daily email carries one line naming the newly flagged people. `pilot` needs `--review` and `--decisions` to flag
 them; the daily refresh passes both.
 
+## People you message but don't watch
+
+The dashboard also lists people you have written back and forth with lately who are linked to a network but not
+watched, five at a time, most recently contacted first. Each has their one or two latest posts and **Watch**, **Not now**
+and **Never** buttons; nothing is watched until you press Watch. Not now asks
+again after 45 days (**Ask again after Not now** in Settings); Never does not ask again. The posts come from the feeds and from a small look at up
+to 10 of these people's profiles per run, each profile at most once a week.
+
 ## Highlights
 
 Jev scores each eligible post once. While Jev is unavailable, Apple Intelligence scores instead, and Jev redoes up to 40

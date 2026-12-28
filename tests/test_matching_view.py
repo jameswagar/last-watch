@@ -713,7 +713,7 @@ class SettingsTab(unittest.TestCase):
             settings.save(Path(tmp), {'self_names': ['Jane Doe']}, dt(2026, 12, 17, tzinfo=tz.utc))
             self.assertEqual(names(), frozenset({'Jane Doe'}))
             (Path(tmp)/'Settings/settings.json').write_text('{broken')
-            self.assertEqual(handler.matching_settings(None), (frozenset(), (), 'The settings file is invalid. Fix it under Settings.'))
+            self.assertEqual(handler.matching_settings(None), (frozenset(), (), 'The settings file is invalid. Fix it under Settings.', 45))
             fixed = view.handler(graph, Path(tmp)/'lock', 'owner', 'https://private.example', frozenset({'Flag Name'}))
             self.assertEqual(fixed.matching_settings(None)[0], frozenset({'Flag Name'}))
 

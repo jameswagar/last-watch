@@ -38,7 +38,7 @@ class Candidates(unittest.TestCase):
 
     def test_decision_on_any_record_removes_the_person(self):
         for key in 'abc':
-            for value in ('watch', 'skip', 'later'):
+            for value in ('watch', 'skip', 'later:2026-12-24'):
                 self.assertEqual(wc.candidates(graph(), {'people': ADA}, {key: value}, today=TODAY), [], (key, value))
 
     def test_needs_a_linked_network_recent_contact_and_enough_months(self):
@@ -50,6 +50,29 @@ class Candidates(unittest.TestCase):
         cal = {'id': 'z', 'name': 'Ada Example', 'direct_months': 0, 'social': [], 'meetings': 9}
         self.assertEqual(wc.candidates(graph(), {'people': [cal]}, {}, today=TODAY), [])
         self.assertEqual(wc.candidates(graph(), {'people': ADA}, {}, self_names={'Ada Example'}, today=TODAY), [])
+
+
+class NotNow(unittest.TestCase):
+    """Not now is a pause: the person is offered again after the number of days in Settings."""
+    def offered(self, value, days=45, on='2026-12-24'):
+        return bool(wc.candidates(graph(), {'people': ADA}, {'b': value}, today=date.fromisoformat(on), later_days=days))
+
+    def test_they_come_back_after_the_chosen_number_of_days(self):
+        self.assertFalse(self.offered('later:2026-11-10'))              # 44 days
+        self.assertTrue(self.offered('later:2026-11-09'))               # 45 days
+        self.assertTrue(self.offered('later:2026-12-14', days=10))
+        self.assertFalse(self.offered('later:2026-11-09', days=60))
+        self.assertFalse(self.offered('skip', on='2027-12-24'))         # Never stays never
+        self.assertTrue(self.offered('later'))                          # saved before dates were kept: ask again
+
+    def test_the_day_is_saved_and_an_expired_one_is_replaced_and_can_be_undone(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'watch-decisions.json'
+            path.write_text(json.dumps({'b': 'later:2026-11-01', 'other': 'later:2026-01-01'}))
+            wc.apply(graph(), path, {'people': ADA}, ['Ada Example'], 'later', today=TODAY)
+            self.assertEqual(json.loads(path.read_text()), {'a': 'later:2026-12-24', 'other': 'later:2026-01-01'})
+            wc.undo(path, {'people': ADA}, 'ada example', 'later')
+            self.assertEqual(json.loads(path.read_text()), {'other': 'later:2026-01-01'})
 
 
 class Apply(unittest.TestCase):

@@ -169,13 +169,14 @@ def plan(a, browser_up, started=None, due=frozenset(CONNECTION_SITES)):
         steps.append(Step('watchlist', [sys.executable, str(LAST_WATCH), 'watchlist', '--review', str(data / 'Review/relationship-review.json'),
                                         '--decisions', str(data / 'Pilot/watch-decisions.json'), '--graph', g, '--beeper', str(a.beeper_index),
                                         '--profile', str(data / 'Browser'), '--out', str(data / 'Pilot/watchlist-profiles.json'),
-                                        '--port', str(a.port), '--per-network', str(a.per_network), '--window-days', str(a.window_days)], True, 3600))
+                                        '--port', str(a.port), '--per-network', str(a.per_network), '--window-days', str(a.window_days), '--not-now-days', str(a.not_now_days),
+                                        *(x for name in a.self_name for x in ('--self-name', name))], True, 3600))
     pilot = [sys.executable, str(LAST_WATCH), 'pilot', '--graph', g, '--state', str(data / 'Pilot/history.sqlite3'),
              '--window-days', str(a.window_days), '--display-timezone', a.display_timezone, '--dashboard', str(data / 'Serve/index.html'),
              '--profile-data', str(data / 'Pilot/watchlist-profiles.json'), '--beeper-index', str(a.beeper_index),
              '--judgment-cache', str(data / 'judgments.db'), '--result', result,
              '--review', str(data / 'Review/relationship-review.json'), '--decisions', str(data / 'Pilot/watch-decisions.json'),
-             '--new-days', str(a.new_days), '--dismiss-days', str(a.dismiss_days)]
+             '--new-days', str(a.new_days), '--dismiss-days', str(a.dismiss_days), '--not-now-days', str(a.not_now_days)]
     for name in a.self_name:
         pilot += ['--self-name', name]
     reply = data / 'Pilot/reply-overrides.json'
@@ -263,7 +264,7 @@ SETTINGS = {  # option -> setting; an option left off the command line takes the
     'youtube_channel': ('youtube_channels', lambda v: [f"{c['channel']}={c['name']}" for c in v]),
     'facebook': 'facebook', 'instagram': 'instagram', 'display_timezone': 'display_timezone',
     'send_email': 'send_email', 'email_to': 'email_to', 'dashboard_url': 'dashboard_url',
-    'new_days': 'new_contact_days', 'dismiss_days': 'dismiss_days'}
+    'new_days': 'new_contact_days', 'dismiss_days': 'dismiss_days', 'not_now_days': 'not_now_days'}
 
 
 def main(argv=None):
@@ -295,6 +296,7 @@ def main(argv=None):
     ap.add_argument('--dashboard-url', help='Dashboard link printed at the top of the email (required with --send-email)')
     ap.add_argument('--new-days', type=int, help='A contact counts as new this many days after first contact')
     ap.add_argument('--dismiss-days', type=int, help='Dismissed posts stay findable this many days')
+    ap.add_argument('--not-now-days', type=int, help='Offer someone you do not watch again this many days after Not now')
     ap.add_argument('--dry-run', action='store_true', help='Print the steps and what would be skipped, then exit')
     settings.bind(ap, SETTINGS)
     a = ap.parse_args(argv)
