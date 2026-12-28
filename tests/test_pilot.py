@@ -54,6 +54,8 @@ class LiveJudgment(unittest.TestCase):
 
     def test_outage_leaves_posts_pending_and_retries_next_run(self):
         from unittest.mock import patch
+        pilot.judge._jev_down = ''
+        self.addCleanup(setattr, pilot.judge, '_jev_down', '')
         db = sqlite3.connect(':memory:')
         now = pilot.lw.stamp(NOW)
         post = dict(platform='bluesky', person='Ada', url='https://bsky.app/post/1', at=NOW, text='New')
@@ -65,8 +67,36 @@ class LiveJudgment(unittest.TestCase):
             self.assertEqual(pilot.classify(post, now, db, stats), ('unjudged', 'unjudged'))
             self.assertEqual(model.call_count, 1)
             self.assertEqual(db.execute('SELECT COUNT(*) FROM judgment').fetchone()[0], 0)
+            pilot.judge._jev_down = ''  # the next run is a new process
             self.assertEqual(pilot.classify(post, now, db, dict(cached=0, live=0, pending=0, error=None)), ('work', 'surface'))
         db.close()
+
+
+class ScoredBy(unittest.TestCase):
+    def stats(self, *results):
+        from unittest.mock import patch
+        post = dict(platform='bluesky', person='ada', url='https://bsky.app/post/1', at=NOW, text='Hello')
+        stats = dict(cached=0, live=0, pending=0, error=None)
+        with closing(sqlite3.connect(':memory:')) as db, patch.object(pilot.judge, 'judge', side_effect=results) as scorer:
+            for _ in results:
+                pilot.classify(post, pilot.lw.stamp(NOW), db, stats)
+        self.asked = [c.kwargs['rescore'] for c in scorer.call_args_list]
+        return stats
+
+    def test_the_page_says_which_model_scored_and_why_jev_did_not(self):
+        scored = dict(label='work', tier='surface')
+        stats = self.stats({**scored, 'cached': True, 'model': pilot.judge.APPLE_MODEL}, {**scored, 'cached': False, 'model': pilot.judge.MODEL, 'rescored': True},
+                           dict(cached=False, declined=True, label='unjudged', tier='unjudged'))
+        stats['jev_down'] = 'HTTP 429 (rate limited or usage exhausted)'
+        text = pilot.judgment_status(stats)
+        for part in ('Jev 1', 'Apple Intelligence 1', 'built-in rules 1', '1 earlier Apple Intelligence score redone by Jev', 'Jev unavailable: HTTP 429'):
+            self.assertIn(part, text)
+        self.assertNotIn('Jev highlights', text)
+
+    def test_rescoring_is_bounded_per_run(self):
+        redone = dict(label='work', tier='surface', cached=False, model=pilot.judge.MODEL, rescored=True)
+        self.stats(*[redone] * (pilot.RESCORES_PER_RUN + 1))
+        self.assertEqual(self.asked, [True] * pilot.RESCORES_PER_RUN + [False])
 
 
 class Pilot(unittest.TestCase):

@@ -82,7 +82,7 @@ class Service(unittest.TestCase):
         self.assertEqual(db.execute('SELECT model FROM judgment').fetchone(), (judge.APPLE_MODEL,))
 
     def setUp(self):
-        judge._jev_out_of_quota = False
+        judge._jev_down = ''
 
     def test_apple_is_retried_once_when_briefly_busy(self):
         from unittest.mock import patch
@@ -130,12 +130,49 @@ class Service(unittest.TestCase):
         self.assertIn('someone else who mentions', judge.state_for('hi', 'tagged'))
 
 
+class Rescore(unittest.TestCase):
+    """An Apple score stands in until Jev can answer; then Jev's replaces it."""
+    def setUp(self):
+        from unittest.mock import patch
+        judge._jev_down = ''
+        self.db = sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        with patch.object(judge, 'call_model', side_effect=TimeoutError()), patch.object(judge, 'call_apple_model', return_value=answers(work=1)):
+            first = judge.judge(self.db, 'New job', key='k')
+        self.assertEqual(first['model'], judge.APPLE_MODEL)
+        judge._jev_down = ''
+
+    def test_jev_replaces_an_apple_score_once_it_answers(self):
+        from unittest.mock import patch
+        with patch.object(judge, 'call_model', return_value=answers(work=.6)) as jev:
+            again = judge.judge(self.db, 'New job', key='k', rescore=True)
+            self.assertEqual((again['tier'], again['model'], again['cached'], again['rescored']), ('review', judge.MODEL, False, True))
+            kept = judge.judge(self.db, 'New job', key='k', rescore=True)
+            self.assertEqual((kept['model'], kept['cached']), (judge.MODEL, True))
+            self.assertEqual(jev.call_count, 1)
+
+    def test_the_apple_score_stands_when_jev_still_fails_or_is_not_asked(self):
+        from unittest.mock import patch
+        with patch.object(judge, 'call_model', side_effect=TimeoutError()) as jev, patch.object(judge, 'call_apple_model') as apple:
+            for rescore in (False, True, True):
+                kept = judge.judge(self.db, 'New job', key='k', rescore=rescore)
+                self.assertEqual((kept['label'], kept['model'], kept['cached']), ('work', judge.APPLE_MODEL, True))
+            self.assertEqual(jev.call_count, 1)  # not asked at all, then asked once; after a failure the run stops asking
+            apple.assert_not_called()
+
+    def test_one_bad_answer_does_not_stop_jev_for_the_run(self):
+        from unittest.mock import patch
+        with patch.object(judge, 'call_model', side_effect=[ValueError('odd'), answers(move=.9)]), patch.object(judge, 'call_apple_model', return_value=answers()):
+            judge.judge(self.db, 'One', key='k')
+            self.assertEqual(judge.judge(self.db, 'Two', key='k')['model'], judge.MODEL)
+
+
 class DeclinedPost(unittest.TestCase):
     def test_decline_does_not_retry_or_return_a_service_error(self):
         from unittest.mock import patch
         import urllib.error
 
-        with sqlite3.connect(':memory:') as db, patch.object(judge, '_jev_out_of_quota', False), patch.object(
+        with sqlite3.connect(':memory:') as db, patch.object(judge, '_jev_down', ''), patch.object(
                 judge, 'call_model', side_effect=urllib.error.HTTPError('https://example.invalid', 429, 'quota', None, None)
         ), patch.object(judge, 'call_apple_model', side_effect=judge.AppleDeclined) as apple:
             result = judge.judge(db, 'Fixture', key='fixture')

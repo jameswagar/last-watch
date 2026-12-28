@@ -189,13 +189,18 @@ connected** section, the Matching page has a **Not yet connected** tab with the 
 daily email carries one line naming the newly flagged people. `pilot` needs `--review` and `--decisions` to flag
 them; the daily refresh passes both.
 
+## Highlights
+
+Jev scores each eligible post once. While Jev is unavailable, Apple Intelligence scores instead, and Jev redoes up to 40
+of those scores per run once it answers again. The foot of the dashboard says how many posts each one scored.
+
 ## Privacy
 
 - **Stays local:** the people list, contact identifiers, connection lists, collected posts, decisions
   and the dashboard. Message bodies are never written to disk.
 - **Leaves the machine only if you ask:**
   - With `--judge-new`, the text of each new eligible post (no names or contact details, at most 4,000
-    characters, each post once) goes to the Jev labeling model at opencode.ai. THE REAL and YouTube posts
+    characters, until Jev has scored it) goes to the Jev labeling model at opencode.ai. THE REAL and YouTube posts
     are never sent.
   - With `--send-email`, the digest is emailed through AgentMail.
   - `discover` sends names and known usernames to the networks it looks them up on (Bluesky,

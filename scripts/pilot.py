@@ -260,8 +260,27 @@ JEV_SOURCES = frozenset(('bluesky', 'facebook', 'instagram', 'linkedin', 'x'))
 def judgment_status(stats):
     if stats is None:
         return ''
-    return (f"<p>Jev highlights: {stats['live']} new judgments, {stats['cached']} reused, "
-            f"{stats['pending']} pending.</p>")
+    return f"<p>Highlights scored by: {escape(scored_by(stats) or 'nothing yet')}. {stats['pending']} pending.</p>"
+
+
+SCORERS = {judge.MODEL: 'Jev', judge.APPLE_MODEL: 'Apple Intelligence', 'rules': 'built-in rules'}
+RESCORES_PER_RUN = 40  # Apple Intelligence scores Jev redoes in one run, newest posts first, so a returning limit is not spent at once
+
+
+def count_scored(stats, scorer):
+    if stats is not None and scorer:
+        by = stats.setdefault('by', {})
+        by[scorer] = by.get(scorer, 0) + 1
+
+
+def scored_by(stats):
+    """How many posts each model scored this run, what Jev redid and why it stopped; '' when nothing was counted."""
+    parts = [', '.join(f'{name} {stats["by"][key]}' for key, name in SCORERS.items() if stats.get('by', {}).get(key))]
+    if n := stats.get('rescored'):
+        parts.append(f"{n} earlier Apple Intelligence score{'' if n == 1 else 's'} redone by Jev")
+    if stats.get('jev_down'):
+        parts.append(f"Jev unavailable: {stats['jev_down']}")
+    return '; '.join(filter(None, parts))
 
 
 def judged_text(post):
@@ -311,15 +330,19 @@ def report_judgment(stats):
         summary += f": {stats['error']}"
     if stats.get('declined'):
         summary += f"; {stats['declined']} scored by rules after Apple Intelligence declined"
+    if detail := scored_by(stats):
+        summary += f" ({detail})"
     print(summary, file=sys.stderr)
 
 
 def classify(post, now, cache, stats=None):
     if cache is not None and post['platform'] in JEV_SOURCES:
-        judged = judge.judge(cache, judged_text(post), allow_live=stats is not None and not stats['error'])
+        judged = judge.judge(cache, judged_text(post), allow_live=stats is not None and not stats['error'],
+                             rescore=stats is not None and stats.get('rescored', 0) < RESCORES_PER_RUN)
         if judged['cached'] and not judged.get('error'):
             if stats is not None:
                 stats['cached'] += 1
+                count_scored(stats, judged.get('model'))
             return judged['label'], judged['tier']
         if judged.get('declined'):
             if stats is not None:
@@ -329,9 +352,13 @@ def classify(post, now, cache, stats=None):
                 stats['error'] = summarize_error(judged['error'])
             elif judged['tier'] != 'unjudged':
                 stats['live'] += 1
+                count_scored(stats, judged.get('model'))
+                if judged.get('rescored'):
+                    stats['rescored'] = stats.get('rescored', 0) + 1
                 return judged['label'], judged['tier']
             stats['pending'] += 1
             return 'unjudged', 'unjudged'
+    count_scored(stats, 'rules')
     source = {'id': post['platform']}
     candidate = {**post, 'actor': post['person'], 'id': post['url']}
     row = lw.row_for_post(source, candidate, now - HISTORY, now, {post['person']})
@@ -670,6 +697,8 @@ def main(argv=None):
                 (archive if older else items).append({**post, 'label': label, 'tier': tier})
     result = digest.build(items, now)
     if stats is not None:
+        if judge._jev_down:
+            stats['jev_down'] = summarize_error(judge._jev_down)
         result['judgment'] = stats
         report_judgment(stats)
     result['catch_up'] = digest.build(archive, now, limit=30)['items']
