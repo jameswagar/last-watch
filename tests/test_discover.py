@@ -1,5 +1,6 @@
 import json
 import random
+import runpy
 import sqlite3
 import sys
 import tempfile
@@ -11,6 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import discover
+import refresh
 import discovery
 import graph_store as g
 
@@ -433,6 +435,49 @@ class Clues(unittest.TestCase):
 
 
 class Main(Env):
+    def test_discovery_lock_refuses_overlapping_run(self):
+        lock = self.data / 'Pilot' / 'discover.lock'
+        with discover.discovery_lock(lock):
+            with mock.patch.object(discover, 'run') as run:
+                self.assertEqual(discover.main(['--data', str(self.data)]), 1)
+                run.assert_not_called()
+        with discover.discovery_lock(lock):
+            pass
+
+    def test_discovery_lock_blocks_another_process_and_releases(self):
+        import subprocess
+        lock = self.data / 'Pilot' / 'discover.lock'
+        code = "import sys; import discover; p=sys.argv[1];\ntry:\n with discover.discovery_lock(__import__('pathlib').Path(p)): pass\nexcept discover._LockHeld: sys.exit(7)"
+        env = dict(__import__('os').environ, PYTHONPATH=str(Path(discover.__file__).parent))
+        with discover.discovery_lock(lock):
+            child = subprocess.run([sys.executable, '-c', code, str(lock)], env=env, capture_output=True)
+            self.assertEqual(child.returncode, 7, child.stderr.decode())
+        child = subprocess.run([sys.executable, '-c', code, str(lock)], env=env, capture_output=True)
+        self.assertEqual(child.returncode, 0, child.stderr.decode())
+
+    def test_launch_browser_when_requested_and_absent(self):
+        with mock.patch.object(refresh, 'browser_is_up', return_value=False), \
+             mock.patch.object(refresh, 'launch_browser', return_value=True) as launch, \
+             mock.patch.object(discover, 'run', return_value={}):
+            self.assertEqual(discover.main(['--data', str(self.data), '--port', '9444', '--launch-browser']), 0)
+        launch.assert_called_once_with(self.data, 9444)
+
+    def test_existing_browser_is_reused(self):
+        with mock.patch.object(refresh, 'browser_is_up', return_value=True), \
+             mock.patch.object(refresh, 'launch_browser') as launch, \
+             mock.patch.object(discover, 'run', return_value={}):
+            self.assertEqual(discover.main(['--data', str(self.data), '--launch-browser']), 0)
+        launch.assert_not_called()
+
+    def test_failed_launch_stops_before_writes(self):
+        with mock.patch.object(refresh, 'browser_is_up', return_value=False), \
+             mock.patch.object(refresh, 'launch_browser', return_value=False), \
+             mock.patch.object(discover, 'run') as run, mock.patch('sys.stderr') as err:
+            self.assertEqual(discover.main(['--data', str(self.data), '--launch-browser']), 1)
+        run.assert_not_called()
+        self.assertIn('could not start', ''.join(c.args[0] for c in err.write.call_args_list))
+        self.assertFalse((self.data / 'Pilot/discover-report.json').exists())
+
     def test_dry_run_prints_sizes_and_writes_nothing(self):
         people = [person('a', 'Ann Alpha'), person('b', 'Bob Beta')]
         (self.data / 'Review/relationship-review.json').write_text(json.dumps({'people': people}))
@@ -440,8 +485,9 @@ class Main(Env):
         db.executescript(g.SCHEMA.split('CREATE TABLE IF NOT EXISTS suggestion')[0])  # an older graph without discovery tables
         db.commit(); db.close()
         before = (self.data / 'graph.db').read_bytes()
-        with mock.patch.object(discover, 'run', side_effect=AssertionError('network')), mock.patch('builtins.print') as pr:
-            code = discover.main(['--data', str(self.data), '--dry-run', '--platform', 'x', '--platform', 'linkedin'])
+        with mock.patch.object(discover, 'run', side_effect=AssertionError('network')), \
+             mock.patch.object(refresh, 'launch_browser', side_effect=AssertionError('launch')), mock.patch('builtins.print') as pr:
+            code = discover.main(['--data', str(self.data), '--dry-run', '--launch-browser', '--platform', 'x', '--platform', 'linkedin'])
         self.assertEqual(code, 0)
         self.assertEqual([c.args[0] for c in pr.call_args_list], ['x: 2 to look up', 'linkedin: 2 to look up'])
         self.assertEqual((self.data / 'graph.db').read_bytes(), before)
@@ -461,6 +507,17 @@ class Main(Env):
             self.assertEqual(discover.main(['--data', str(self.data)]), 1)
         self.assertIn('REFUSED', ''.join(c.args[0] for c in err.write.call_args_list))
         self.assertTrue((self.data / 'Pilot/refresh.lock').exists())
+
+
+class DeploymentAdapter(unittest.TestCase):
+    def test_discovery_adapter_requests_browser_launch(self):
+        adapter = Path.home() / '.hermes/scripts/last_watch_discover.py'
+        if not adapter.exists():
+            self.skipTest('Discovery adapter not installed')
+        with mock.patch.object(sys, 'argv', [str(adapter)]), mock.patch('os.execv') as execute, \
+             mock.patch('os.chdir'), mock.patch('os.umask'), mock.patch.dict('os.environ'):
+            runpy.run_path(str(adapter), run_name='__main__')
+        self.assertIn('--launch-browser', execute.call_args.args[1])
 
 
 class CallBrowser(unittest.TestCase):

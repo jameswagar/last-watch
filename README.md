@@ -137,7 +137,7 @@ mode `0700`) and outside this repository.
 6. **Find accounts for people you aren't connected with** (weekly, after the daily refresh):
 
    ```
-   ./last-watch discover --self-name "Your Name" [--cap 50] [--window-weeks 260] [--platform x] [--dry-run]
+   ./last-watch discover --self-name "Your Name" [--launch-browser] [--cap 50] [--window-weeks 260] [--platform x] [--dry-run]
    ```
 
    Per network it looks up everyone in the window who isn't on Skip, isn't you, and has no confirmed
@@ -148,7 +148,9 @@ mode `0700`) and outside this repository.
    run one at a time, at least 20 seconds apart plus jitter. A login wall, captcha or rate limit stops
    that network for the run; the others finish, the exit status is 1 and the reason is in
    `Pilot/discover-report.json`. It refuses to start while a refresh is running and holds the data
-   lock only around its writes. `--dry-run` prints queue sizes and makes no network calls.
+   lock only around its writes. `--launch-browser` reuses the dedicated browser when available, otherwise starts it;
+   if startup fails the run exits 1 before collection and leaves the previous report unchanged.
+   `--dry-run` prints queue sizes and makes no network calls or browser launches.
 7. **Review matches:** run `python3 scripts/matching_view.py --data <data-dir> --owner <login> --origin <url> --self-name "Your Name"`
    and open it (`--self-name` keeps you out of Not yet connected). Confirm or reject name-only matches, and fix misspelled names; every rebuild keeps your
    decisions. The **Suggested accounts** tab lists what `discover` found, with **Confirm and watch**

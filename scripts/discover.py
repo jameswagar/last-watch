@@ -5,7 +5,7 @@ username, name search) under a cap and pacing; matches become suggestions you co
 A login wall, challenge or rate limit stops that network for the run (reported, exit 1); the others finish.
 """
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 import os
 import random
@@ -213,6 +213,32 @@ class _LockHeld(Exception):
     pass
 
 
+@contextmanager
+def discovery_lock(path):
+    """Hold a process-lifetime lock; never unlink its inode while other processes may wait."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b'0')
+            os.lseek(fd, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            except OSError as e:
+                raise _LockHeld() from e
+        else:
+            import fcntl
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as e:
+                raise _LockHeld() from e
+        yield
+    finally:
+        os.close(fd)
+
+
 def run(a, now, sleep=time.sleep, browser=call_browser, api=discover_api, rand=random.uniform, graph=None, lock=None):
     """Lookups take as long as they take; the shared lock is held only around each person's graph.db writes."""
     if graph is None:
@@ -360,6 +386,7 @@ def main(argv=None):
     ap.add_argument('--pause-seconds', type=int, help='Seconds between browser lookups, plus up to 10 s of jitter')
     ap.add_argument('--self-name', action='append', help='Your own name; never looked up (repeatable)')
     ap.add_argument('--platform', action='append', choices=PLATFORMS, help='Only these networks (repeatable; default all)')
+    ap.add_argument('--launch-browser', action='store_true', help='Open the dedicated Last Watch browser if it is not running')
     ap.add_argument('--dry-run', action='store_true', help='Print queue sizes per network; no network calls, no writes')
     settings.bind(ap, SETTINGS)
     a = ap.parse_args(argv)
@@ -371,9 +398,21 @@ def main(argv=None):
         for p, n in _queue_sizes(a, now.date()).items():
             print(f'{p}: {n} to look up')
         return 0
+    try:
+        with discovery_lock(a.data / 'Pilot' / 'discover.lock'):
+            return _run_main_locked(a, now)
+    except _LockHeld:
+        print('REFUSED: another discovery run is active; nothing was changed.', file=sys.stderr, flush=True)
+        return 1
+
+
+def _run_main_locked(a, now):
     lock = a.data / 'Pilot' / 'refresh.lock'
     if refresh.lock_is_fresh(lock):  # discover takes the lock only for its writes, so a running refresh must finish first
         print(f'REFUSED: another writer (refresh or Matching save) holds {lock}; run discover after it finishes. Nothing was changed.', file=sys.stderr, flush=True)
+        return 1
+    if a.launch_browser and not refresh.browser_is_up(a.port) and not refresh.launch_browser(a.data, a.port):
+        print(f'REFUSED: could not start the dedicated Last Watch browser on port {a.port}; nothing was changed.', file=sys.stderr, flush=True)
         return 1
     lock.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     report = run(a, now, lock=lock)
