@@ -23,7 +23,12 @@ await withDashboard(async ({origin, data}) => {
 
     await press('a', 'watch');
     await until(`document.getElementById('queue-notice').textContent.startsWith('Watching')`);
-    assert.equal(await shown(), 'BCDEF');                                        // the next person moves up
+    assert.equal(await shown(), 'ABCDEF');
+    const watched = `document.querySelector('[data-watch-candidate="wanda fixture a"] details')`;
+    assert.equal(await ev(`${watched}?.open`), false);
+    await ev(`${watched}.querySelector('summary').click()`);
+    assert.equal(await ev(`${watched}.open`), true);
+                                        // the next person moves up
     assert.deepEqual(await decisions(), {'wanda-A': 'watch', 'wanda-Z': 'skip'});
     assert.match(await notice(), /^Watching Wanda Fixture A\. Their profiles are read from the next refresh\. Undo$/);
 
@@ -33,7 +38,7 @@ await withDashboard(async ({origin, data}) => {
     await ev(`document.querySelector('#queue-notice button').click()`);          // a slip is undone in one press
     await until(`document.getElementById('queue-notice').textContent === 'Undone for Wanda Fixture B.'`);
     assert.deepEqual(await decisions(), {'wanda-A': 'watch', 'wanda-Z': 'skip'});
-    assert.equal(await shown(), 'BCDEF');
+    assert.equal(await shown(), 'ABCDEF');
 
     await press('c', 'later');
     await until(`document.getElementById('queue-notice').textContent.startsWith('Not now')`);
@@ -41,13 +46,17 @@ await withDashboard(async ({origin, data}) => {
     assert.match((await decisions())['wanda-C'], /^later:\d{4}-\d\d-\d\d$/);
     await ev(`location.reload()`);                                               // the page is from the earlier run, the choices are not
     await until(ready);
-    await until(`document.querySelector('[data-watch-candidate="wanda fixture a"]').hidden`);
-    assert.equal(await shown(), 'BDEFG');
+    await until(`document.querySelector('[data-watch-candidate="wanda fixture a"]').innerText.includes('Watching')`);
+    assert.equal(await shown(), 'ABDEFG');
+    assert.equal(await ev(`${watched}.open`), false);
+    await ev(`${watched}.querySelector('summary').click()`);
+    assert.match(await ev(`document.querySelector('[data-watch-candidate="wanda fixture a"]').innerText`), /Speaking at a meetup/);
+    assert.equal(await ev(`document.querySelector('[data-watch-candidate="wanda fixture a"] [data-watch-decision]').hidden`), true);
 
     await writeFile(join(data, 'Pilot/refresh.lock'), '1');                      // a refresh is running: say so, change nothing
     await press('b', 'watch');
     await until(`document.getElementById('queue-notice').textContent.startsWith('A refresh is running')`);
-    assert.equal(await shown(), 'BDEFG');
+    assert.equal(await shown(), 'ABDEFG');
     await rm(join(data, 'Pilot/refresh.lock'));
   });
 });

@@ -174,12 +174,33 @@ SCRIPT = '''(() => {
   // People you message but don't watch: a few at a time; the next one moves up as you decide.
   const maybe = [...document.querySelectorAll('[data-watch-candidate]')];
   const decided = new Set();
+  const watching = new Set();
+  const markWatching = (row, value) => {
+    const buttons = [...row.querySelectorAll('[data-watch-decision]')];
+    const details = row.querySelector('details');
+    let status = row.querySelector('[data-watch-pending]');
+    if (value) {
+      watching.add(row);
+      if (!status) {
+        status = document.createElement('span');
+        status.dataset.watchPending = '';
+        status.textContent = ' · Watching · next refresh';
+        details.querySelector('summary').append(status);
+      }
+    } else {
+      watching.delete(row);
+      status?.remove();
+    }
+    details.open = !value;
+    buttons[0].parentElement.hidden = value;
+    for (const button of buttons) button.hidden = value;
+  };
   const drawWatch = () => {
     const box = document.getElementById('watch-candidates');
     if (!box) return;
     let shown = 0;
-    for (const row of maybe) row.hidden = decided.has(row) || ++shown > Number(box.dataset.shown);
-    box.hidden = shown === 0;
+    for (const row of maybe) row.hidden = !watching.has(row) && (decided.has(row) || ++shown > Number(box.dataset.shown));
+    box.hidden = shown === 0 && watching.size === 0;
   };
   const watchSaid = {
     watch: name => 'Watching ' + name + '. Their profiles are read from the next refresh. ',
@@ -194,12 +215,14 @@ SCRIPT = '''(() => {
     const fields = {contact: row.dataset.watchCandidate, decision: button.dataset.watchDecision};
     for (const b of buttons) b.disabled = true;
     post('dismiss', {action: 'watch_decide', ...fields}).then(() => {
-      decided.add(row);
+      if (fields.decision === 'watch') markWatching(row, true);
+      else decided.add(row);
       drawWatch();
-      const next = maybe.slice(maybe.indexOf(row) + 1).find(r => !r.hidden) || maybe.find(r => !r.hidden);
+      const next = maybe.slice(maybe.indexOf(row) + 1).find(r => !r.hidden && !watching.has(r)) || maybe.find(r => !r.hidden && !watching.has(r));
       if (next) next.querySelector('[data-watch-decision]').focus({preventScroll: true});
       say(watchSaid[fields.decision](row.dataset.name), () => post('dismiss', {action: 'watch_undo', ...fields}).then(() => {
         decided.delete(row);
+        markWatching(row, false);
         drawWatch();
         say('Undone for ' + row.dataset.name + '.');
       }).catch(err => say(err.message)));
@@ -295,8 +318,10 @@ SCRIPT = '''(() => {
       }
       if (Array.isArray(data.watchable)) {
         const open = new Set(data.watchable);
+        const watched = new Set(data.watched || []);
         for (const row of maybe) {
-          if (!open.has(row.dataset.watchCandidate)) decided.add(row);  // decided since the last run
+          if (watched.has(row.dataset.watchCandidate)) markWatching(row, true);
+          else if (!open.has(row.dataset.watchCandidate)) decided.add(row);  // decided since the last run
           for (const b of row.querySelectorAll('[data-watch-decision]')) b.disabled = false;
         }
         drawWatch();

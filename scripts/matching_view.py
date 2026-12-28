@@ -483,18 +483,21 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
                         people = sorted(connected.dismissed_norms(db))
                 except sqlite3.Error:
                     return self.answer(503, error='Could not read dismissed people.')
-                self.answer(200, token=token, dismissed=[list(key) for key in rows], people=people, watchable=self.watchable())
+                self.answer(200, token=token, dismissed=[list(key) for key in rows], people=people, **self.watch_status())
 
-        def watchable(self):
-            """Who is still undecided, so a page from an earlier run hides the rest; None when that cannot be read."""
+        def watch_status(self):
+            """Current decisions for candidate cards in the last published dashboard."""
             try:
                 names, exclusions, _, later_days = self.matching_settings()
                 review = matching_review(data, exclusions)
                 decided = json.loads(decisions_path.read_text()) if decisions_path.is_file() else {}
                 with closing(sqlite3.connect(graph.resolve().as_uri() + '?mode=ro', uri=True)) as db:
-                    return [c['norm'] for c in watch_candidates.candidates(db, review or {}, decided, names, later_days=later_days)]
+                    watchable = [c['norm'] for c in watch_candidates.candidates(db, review or {}, decided, names, later_days=later_days)]
+                watched = sorted({g.norm(p['name']) for p in (review or {}).get('people', [])
+                                  if decided.get(p['id']) == 'watch'})
+                return {'watchable': watchable, 'watched': watched}
             except (OSError, ValueError, sqlite3.Error):
-                return None
+                return {'watchable': None}
 
         def snoozed_list(self):
             rows = self.read_history(lambda db: snoozes.active(db, datetime.now(timezone.utc)), 'snoozed people')

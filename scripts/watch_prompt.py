@@ -44,8 +44,8 @@ def section(candidates, posts, zone, later_days=watch_candidates.LATER_DAYS):
         buttons = ' '.join(f'<button type="button" data-watch-decision="{value}" disabled>{label}</button>'
                            for value, label in (('watch', 'Watch'), ('later', 'Not now'), ('skip', 'Never')))
         return (f'<li data-watch-candidate="{escape(c["norm"], quote=True)}" data-name="{escape(name, quote=True)}"{" hidden" if i >= PEOPLE_SHOWN else ""}>'
-                f'<strong>{escape(name)}</strong> · last messaged {escape(c["last_contact"][:10])}' + (f' · {links}' if links else '')
-                + f'{shown}<p>{buttons}</p></li>')
+                f'<details open><summary><strong>{escape(name)}</strong></summary>Last messaged {escape(c["last_contact"][:10])}' + (f' · {links}' if links else '')
+                + f'{shown}</details><p>{buttons}</p></li>')
     ordered = sorted(sorted(candidates, key=lambda c: c['name']), key=lambda c: c['last_contact'], reverse=True)
     return (f'<section id="watch-candidates" data-shown="{PEOPLE_SHOWN}" data-later-days="{later_days}"><h2>People you message but don’t watch</h2>'
             f'<p>Watch reads their profiles on each refresh. Not now asks again in {later_days} days; Never does not ask again. '
