@@ -74,6 +74,15 @@ def targets(review, decisions, graph, beeper):
     return rows
 
 
+def profile_order(choices, coverage, last_contact, preferred):
+    priority = {graph_store.norm(name): i for i, name in enumerate(preferred)}
+    by_contact = sorted(choices, key=lambda row: last_contact.get(row['id'], ''), reverse=True)
+    return sorted(by_contact, key=lambda row: (
+        priority.get(row['id'], len(priority)),
+        coverage.get((row['platform'], row['account']), {}).get('checked_at', ''),
+    ))
+
+
 def window_cutoff(now, days):
     if days < 1:
         raise ValueError('window must be at least one day')
@@ -167,8 +176,13 @@ def main(argv=None):
     if os.name == 'posix' and a.out.parent.stat().st_mode & 0o077:
         ap.error('output directory must be owner-only')
     os.umask(0o077)
+    review = lw.load(a.review)
+    last_contact = defaultdict(str)
+    for person in review['people']:
+        identity = graph_store.norm(person['name'])
+        last_contact[identity] = max(last_contact[identity], person.get('last_contact') or '')
     with closing(read_db(a.graph)) as graph, closing(read_db(a.beeper)) as beeper:
-        plan = targets(lw.load(a.review), lw.load(a.decisions), graph, beeper)
+        plan = targets(review, lw.load(a.decisions), graph, beeper)
     old = lw.load(a.out) if a.out.exists() else {'coverage': [], 'posts': []}
     coverage = {(r['platform'],r['account']): r for r in old['coverage'] if r['account']}
     posts = {(p['platform'],p['url']): p for p in old['posts']}
@@ -179,8 +193,7 @@ def main(argv=None):
         request = Path(tmp) / 'targets.json'
         for site in a.network or NETWORKS:
             choices = [r for r in plan if r['platform']==site and r['account']]
-            priority = {graph_store.norm(n): i for i,n in enumerate(a.person or [])}
-            choices.sort(key=lambda r: (priority.get(r['id'], len(priority)), coverage.get((site,r['account']), {}).get('checked_at','')))
+            choices = profile_order(choices, coverage, last_contact, a.person or [])
             for target in choices[:a.per_network]:
                 account = target['account']
                 checked = lw.iso(now)

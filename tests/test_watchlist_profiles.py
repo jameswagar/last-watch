@@ -30,6 +30,15 @@ class ProfileTargets(unittest.TestCase):
             CREATE TABLE participants (account_id TEXT, id TEXT, full_name TEXT, is_self INT);''')
         return watchlist.targets({'people': [{'id': 'c1', 'name': 'Ada Example'}]}, {'c1': 'watch'}, graph, beeper)
 
+    def test_recent_contacts_go_first_when_profiles_are_equally_due(self):
+        older = {'id': 'older', 'platform': 'x', 'account': 'old'}
+        recent = {'id': 'recent', 'platform': 'x', 'account': 'new'}
+        contacts = {'older': '2026-01-01', 'recent': '2026-12-20'}
+        self.assertEqual(watchlist.profile_order([older, recent], {}, contacts, []), [recent, older])
+        checked = {('x', 'new'): {'checked_at': '2026-12-25T00:00:00Z'}}
+        self.assertEqual(watchlist.profile_order([older, recent], checked, contacts, []), [older, recent])
+        self.assertEqual(watchlist.profile_order([older, recent], checked, contacts, ['recent']), [recent, older])
+
     def test_linkedin_and_x_accounts_become_profile_targets(self):
         rows = {r['platform']: r for r in self.plan([('linkedin', 'ada-example-123', 'name_1to1'), ('x', 'adaexample', 'name_1to1')])}
         self.assertEqual((rows['linkedin']['account'], rows['x']['account']), ('ada-example-123', 'adaexample'))
