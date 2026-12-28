@@ -2,6 +2,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import test_zeitgeist  # loads scripts onto sys.path
@@ -116,3 +117,28 @@ class Result(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaises(FileNotFoundError):
                 daily_email.load_result(Path(d) / 'missing.json', since=daily_email.stamp('2026-12-16T15:00:00Z'))
+
+
+STYLE = {'FONT': 'Arial', 'STYLES': {'h2': 'font-size:17px', 'p': 'margin:0', 'ul': 'x', 'li': 'y', 'a': 'color:#1a73e8'}}
+
+
+class RichHtml(unittest.TestCase):
+    def result(self, **kw):
+        return {'items': [{'name': 'Jane <b>Doe</b>', 'label': 'pride', 'platform': 'facebook', 'url': 'https://example.com/p?a=1&b=2', 'name_match': True}],
+                'trending': [], 'trending_status': 'No trending news found.', 'coverage': {}, 'newly_flagged': ['Sam Lee'], **kw}
+
+    def test_structure_escaping_and_links(self):
+        with patch.object(daily_email, 'coverage_summary', return_value=[{'network': 'Facebook', 'status': 'checked'}]), \
+                patch.object(daily_email, 'read_check_lines', return_value=['one check']):
+            html = daily_email.message_html(self.result(), 'https://dash.example/x', STYLE)
+        for want in ('<h1', 'Important updates', '<table', '<ul', 'Original post', 'matched by name only', '1 new contact</b>',
+                     'a=1&amp;b=2', 'Jane &lt;b&gt;Doe&lt;/b&gt;', 'edition=paper'):
+            self.assertIn(want, html)
+        self.assertNotIn('<pre', html)
+        self.assertNotIn('<b>Doe', html)
+
+    def test_non_http_urls_are_not_linked_and_empty_items_say_so(self):
+        r = self.result(items=[{'name': 'A', 'label': 'x', 'platform': 'x', 'url': 'javascript:alert(1)'}])
+        with patch.object(daily_email, 'coverage_summary', return_value=[]), patch.object(daily_email, 'read_check_lines', return_value=[]):
+            self.assertNotIn('javascript:', daily_email.message_html(r, 'https://d.example', STYLE))
+            self.assertIn('No qualifying updates', daily_email.message_html(self.result(items=[]), 'https://d.example', STYLE))

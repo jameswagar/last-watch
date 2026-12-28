@@ -93,6 +93,41 @@ def message(result, dashboard):
     return '\n'.join(lines)
 
 
+def message_html(result, dashboard, style):
+    """The same content as message(), in the house style of Hermes's other emails (style: FONT, CODE, STYLES from
+    hermes_deps_release_watch, so the look is defined in one place). Every dynamic value is escaped; links are http(s) only."""
+    S, a = style['STYLES'], f'style="{style["STYLES"]["a"]}"'
+    muted = 'color:#5f6368;font-size:13px'
+    link = lambda url, label: (f'<a href="{escape(url, quote=True)}" {a}>{escape(label)}</a>' if url.startswith(('https://', 'http://')) else escape(label))
+    h2 = lambda t: f'<h2 style="{S["h2"]};font-size:19px;margin:26px 0 6px">{escape(t)}</h2>'
+    out = [f'<div style="font-family:{style["FONT"]};font-size:15px;line-height:1.55;color:#202124;max-width:720px;margin:0 auto;padding:8px">',
+           '<h1 style="font-size:24px;margin:0 0 6px">Last Watch daily digest</h1>',
+           f'<p style="margin:0 0 14px">{link(paper_link(dashboard), "Open the dashboard")}</p>', h2('Important updates')]
+    if not result['items']:
+        out.append(f'<p style="{S["p"]}">No qualifying updates in the sources successfully checked.</p>')
+    for p in result['items']:
+        flag = f' <span style="{muted}">· matched by name only</span>' if p.get('name_match') else ''
+        out.append(f'<p style="margin:0 0 12px"><b>{escape(p["name"])}</b>: {escape(p["label"])} '
+                   f'<span style="{muted}">({escape(network_name(p["platform"]))})</span>{flag}<br>{link(p["url"], "Original post")}</p>')
+    out.append(h2('Trending among people you know'))
+    if result.get('trending'):
+        out.append(f'<p style="{muted};margin:0 0 6px">Discussion, not independently verified news.</p><ul style="{S["ul"]}">'
+                   + ''.join(f'<li style="{S["li"]}">{escape(t["topic"])} <span style="{muted}">({t["people"]} people)</span></li>' for t in result['trending']) + '</ul>')
+    else:
+        out.append(f'<p style="{S["p"]}">{escape(result["trending_status"])}</p>')
+    rows = ''.join(f'<tr><td style="padding:3px 12px 3px 0;white-space:nowrap"><b>{escape(r["network"])}</b></td><td style="padding:3px 0">{escape(r["status"])}</td></tr>'
+                   for r in coverage_summary(result))
+    out.append(h2('Source coverage') + f'<table style="border-collapse:collapse;font-size:14px;margin:0 0 8px">{rows}</table>')
+    checks = read_check_lines(result)
+    if checks:
+        out.append(h2('Read checks') + f'<ul style="{S["ul"]}">' + ''.join(f'<li style="{S["li"]}">{escape(c)}</li>' for c in checks) + '</ul>')
+    new = result.get('newly_flagged') or []
+    if new:
+        out.append(f'<p style="{S["p"]}"><b>{len(new)} new contact{"s" if len(new) != 1 else ""}</b> you\'re not connected with yet: {escape(", ".join(new))}</p>')
+    out.append(f'<p style="margin:24px 0 0;padding-top:12px;border-top:1px solid #dadce0;{muted}">Feeds and profiles are bounded samples. Older highlights stay on the dashboard.</p></div>')
+    return ''.join(out)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--result', type=Path, required=True, help='Result file written by this run\'s pilot --result')
@@ -109,7 +144,7 @@ def main():
     hermes = Path.home() / '.hermes'
     load_credential(hermes / '.env')
     sys.path.insert(0, str(hermes / 'scripts'))
-    from hermes_deps_release_watch import AGENTMAIL, INBOX, send_email
+    from hermes_deps_release_watch import AGENTMAIL, FONT, INBOX, STYLES, send_email
 
     day = now.date().isoformat()
     subject = 'Last Watch daily digest — ' + day
@@ -119,9 +154,10 @@ def main():
                               check=True, capture_output=True, text=True, timeout=30)
         if json.loads(auth.stdout).get('inbox_id') != INBOX:
             raise RuntimeError('AgentMail inbox readback mismatch')
+        message_html(result, args.dashboard, {'FONT': FONT, 'STYLES': STYLES})  # fail now, not at send time, if the HTML cannot be built
         print(f'DRY RUN: verified sender {INBOX}; no email sent. Recipient: {args.to}.\n\n{subject}\n\n{text}')
         return
-    html = '<pre style="white-space:pre-wrap">' + escape(text) + '</pre>'
+    html = message_html(result, args.dashboard, {'FONT': FONT, 'STYLES': STYLES})
     data = Path.home() / 'Library/Application Support/Last Watch'
     with closing(sqlite3.connect(data / 'Pilot/daily-mail.sqlite3')) as db:
         mid = deliver_once(db, day, lambda: send_email(subject, html, text, f'last-watch-{day}', recipient=args.to))
