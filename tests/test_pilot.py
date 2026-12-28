@@ -44,6 +44,7 @@ class LiveJudgment(unittest.TestCase):
         post = dict(platform='bluesky', person='Ada', url='https://bsky.app/post/1', at=NOW, text='New')
         stats = dict(cached=0, live=0, pending=0, error=None)
         with patch.object(pilot.judge, 'load_key', return_value='fixture'), patch.object(
+                pilot.judge, 'call_apple_model', side_effect=RuntimeError('unavailable')), patch.object(
                 pilot.judge, 'call_model', side_effect=[TimeoutError(), {'work': .99}]) as model:
             self.assertEqual(pilot.classify(post, now, db, stats), ('unjudged', 'unjudged'))
             self.assertEqual(pilot.classify(post, now, db, stats), ('unjudged', 'unjudged'))

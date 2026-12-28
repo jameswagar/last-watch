@@ -5,11 +5,12 @@ The model only labels. It never decides what is collected or sent. Every answer 
 (model, prompt version, questions, state), so a post is judged once and history never shifts. If the service
 is unavailable the post is marked "unjudged" and the deterministic rules label stands.
 """
-import argparse, hashlib, json, os, sqlite3, sys, urllib.error, urllib.request
+import argparse, hashlib, json, os, sqlite3, subprocess, sys, time, urllib.error, urllib.request
 from pathlib import Path
 
 ENDPOINT = 'https://opencode.ai/inference/go/systemone/v1/systemone'
-MODEL = 'jev-1.14'
+MODEL = 'jev-1.16'
+APPLE_MODEL = 'apple-intelligence'
 PROMPT_VERSION = 'v2'
 # One concept per question, phrased positively. Composite or negated questions calibrate badly (see tests/golden).
 QUESTIONS = {
@@ -62,8 +63,8 @@ def load_key():
     raise RuntimeError('OPENCODE_GO_API_KEY not found in the environment or ~/.hermes/.env')
 
 
-def cache_key(state):
-    blob = json.dumps([MODEL, PROMPT_VERSION, QUESTIONS, state], sort_keys=True)
+def cache_key(state, model=MODEL):
+    blob = json.dumps([model, PROMPT_VERSION, QUESTIONS, state], sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
@@ -82,6 +83,36 @@ def call_model(state, key, endpoint=ENDPOINT, timeout=30):
     return out
 
 
+def call_apple_model(state):
+    if sys.platform != 'darwin':
+        raise RuntimeError('Apple Intelligence requires macOS')
+    result = subprocess.run(
+        ['/usr/bin/swift', str(Path(__file__).with_name('judge_apple.swift'))],
+        input=json.dumps({'state': state, 'questions': QUESTIONS}),
+        capture_output=True, text=True, timeout=60,
+    )
+    if result.returncode:
+        detail = (result.stderr or '').strip().partition('\n')[0][:80]  # why, so a failed run can be diagnosed afterward
+        raise RuntimeError('Apple Intelligence unavailable or unsuccessful' + (f': {detail}' if detail else ''))
+    yes = json.loads(result.stdout)
+    if not isinstance(yes, list) or any(not isinstance(k, str) or k not in QUESTIONS for k in yes):
+        raise ValueError('Invalid Apple Intelligence judgment')
+    return {k: float(k in yes) for k in QUESTIONS}
+
+
+QUOTA_STATUSES = (402, 429)
+_jev_out_of_quota = False  # set for this process once Jev answers 402/429: the rest of the run goes straight to Apple
+
+
+def apple_with_retry(state, wait=2.0):
+    """Apple Intelligence can be briefly busy (the daily run drives a browser at the same time), so try twice."""
+    try:
+        return call_apple_model(state)
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, TypeError):
+        time.sleep(wait)
+        return call_apple_model(state)
+
+
 def open_cache(path):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     path.touch(mode=0o600, exist_ok=True)
@@ -92,18 +123,38 @@ def judge(db, text, relation='author', key=None, endpoint=ENDPOINT, thresholds=N
     """Returns dict(label, tier, answers, cached). Failures yield tier 'unjudged' (never raises for service errors)."""
     db.execute('CREATE TABLE IF NOT EXISTS judgment (k TEXT PRIMARY KEY, answers TEXT NOT NULL, model TEXT, prompt TEXT)')
     state = state_for(text, relation)
-    k = cache_key(state)
-    row = db.execute('SELECT answers FROM judgment WHERE k=?', (k,)).fetchone()
+    model = MODEL
+    for candidate in (MODEL, APPLE_MODEL):
+        row = db.execute('SELECT answers FROM judgment WHERE k=?', (cache_key(state, candidate),)).fetchone()
+        if row is not None:
+            break
     cached = row is not None
     if not cached and not allow_live:
         return {'label': 'unjudged', 'tier': 'unjudged', 'answers': {}, 'cached': False}
     try:
-        answers = json.loads(row[0]) if cached else call_model(state, key or load_key(), endpoint)
+        if cached:
+            answers = json.loads(row[0])
+        else:
+            global _jev_out_of_quota
+            try:
+                if _jev_out_of_quota:
+                    raise RuntimeError('Jev rate limited (429)')
+                answers = call_model(state, key or load_key(), endpoint)
+            except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError, TypeError, RuntimeError) as exc:
+                if getattr(exc, 'code', None) in QUOTA_STATUSES:
+                    _jev_out_of_quota = True
+                try:
+                    answers = apple_with_retry(state)
+                except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, TypeError) as fallback:
+                    return {'label': 'unjudged', 'tier': 'unjudged', 'answers': {}, 'cached': False,
+                            'error': f'{type(exc).__name__}: {exc}; Apple Intelligence: {type(fallback).__name__}'[:200]}
+                model = APPLE_MODEL
     except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError, TypeError, RuntimeError) as exc:
         return {'label': 'unjudged', 'tier': 'unjudged', 'answers': {}, 'cached': False, 'error': f'{type(exc).__name__}: {exc}'[:200]}
     if not cached:
         with db:
-            db.execute('INSERT OR REPLACE INTO judgment VALUES (?,?,?,?)', (k, json.dumps(answers, sort_keys=True), MODEL, PROMPT_VERSION))
+            db.execute('INSERT OR REPLACE INTO judgment VALUES (?,?,?,?)',
+                       (cache_key(state, model), json.dumps(answers, sort_keys=True), model, PROMPT_VERSION))
     label, tier = decide(answers, thresholds)
     return {'label': label, 'tier': tier, 'answers': answers, 'cached': cached}
 

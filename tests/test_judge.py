@@ -50,7 +50,68 @@ class Service(unittest.TestCase):
         self.assertEqual((r1['label'], r1['tier'], r1['cached']), ('work', 'surface', False))
         self.assertTrue(r2['cached']); self.assertEqual(len(calls), 2)  # one state + one auth header, i.e. a single request
         self.assertEqual(calls[1], 'Bearer k')
-        self.assertEqual(judge.judge(db, 'other text', key='k', endpoint='http://127.0.0.1:9/')['tier'], 'unjudged')
+        from unittest.mock import patch
+        with patch.object(judge, 'call_apple_model', side_effect=RuntimeError('unavailable')):
+            self.assertEqual(judge.judge(db, 'other text', key='k', endpoint='http://127.0.0.1:9/')['tier'], 'unjudged')
+
+    def test_rate_limit_falls_back_and_caches_under_apple_model(self):
+        from unittest.mock import patch
+
+        class H(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.send_response(429)
+                self.end_headers()
+            log_message = lambda *a: None
+
+        url = self.serve(H)
+        with sqlite3.connect(':memory:') as db, patch.object(judge, 'call_apple_model', return_value=answers(work=1), create=True) as fallback:
+            first = judge.judge(db, 'New job', key='k', endpoint=url)
+            self.assertEqual((first['label'], first['tier']), ('work', 'surface'))
+            self.assertEqual(db.execute('SELECT model FROM judgment').fetchone(), ('apple-intelligence',))
+            self.assertTrue(judge.judge(db, 'New job', allow_live=False)['cached'])
+            fallback.assert_called_once()
+
+    def test_non_rate_limit_failure_uses_apple_without_alert(self):
+        from unittest.mock import patch
+        db = sqlite3.connect(':memory:')
+        with patch.object(judge, 'call_model', side_effect=TimeoutError('offline')), patch.object(
+                judge, 'call_apple_model', return_value=answers(work=1)):
+            result = judge.judge(db, 'Synthetic new job', key='fixture')
+        self.assertEqual((result['label'], result['tier']), ('work', 'surface'))
+        self.assertNotIn('error', result)
+        self.assertEqual(db.execute('SELECT model FROM judgment').fetchone(), (judge.APPLE_MODEL,))
+
+    def setUp(self):
+        judge._jev_out_of_quota = False
+
+    def test_apple_is_retried_once_when_briefly_busy(self):
+        from unittest.mock import patch
+        db = sqlite3.connect(':memory:')
+        busy = [RuntimeError('busy'), answers(work=1)]
+        with patch.object(judge, 'call_model', side_effect=TimeoutError('offline')), patch.object(judge.time, 'sleep'), patch.object(
+                judge, 'call_apple_model', side_effect=busy) as apple:
+            result = judge.judge(db, 'Synthetic new job', key='fixture')
+        self.assertEqual((result['label'], apple.call_count), ('work', 2))
+
+    def test_after_a_quota_answer_the_rest_of_the_run_skips_jev(self):
+        from unittest.mock import patch
+        import urllib.error
+        db = sqlite3.connect(':memory:')
+        quota = urllib.error.HTTPError('u', 429, 'Too Many', {}, None)
+        with patch.object(judge, 'call_model', side_effect=quota) as jev, patch.object(judge, 'call_apple_model', return_value=answers(work=1)):
+            judge.judge(db, 'first post', key='k')
+            judge.judge(db, 'second post', key='k')
+            judge.judge(db, 'third post', key='k')
+        self.assertEqual(jev.call_count, 1)
+
+    def test_apple_failure_detail_reaches_the_error(self):
+        from unittest.mock import patch
+        class R:
+            returncode, stdout, stderr = 1, '', 'Apple Intelligence scoring unavailable or unsuccessful.\nmore'
+        with patch.object(judge.subprocess, 'run', return_value=R):
+            with self.assertRaises(RuntimeError) as c:
+                judge.call_apple_model('s')
+        self.assertIn('scoring unavailable', str(c.exception))
 
     def test_malformed_answers_are_rejected_not_guessed(self):
         class H(BaseHTTPRequestHandler):
@@ -59,7 +120,9 @@ class Service(unittest.TestCase):
                 self.send_response(200); self.end_headers(); self.wfile.write(b'{"answers": {"work": {"type": "noul", "noul": 7}}}')
             log_message = lambda *a: None
 
-        r = judge.judge(sqlite3.connect(':memory:'), 'x', key='k', endpoint=self.serve(H))
+        from unittest.mock import patch
+        with patch.object(judge, 'call_apple_model', side_effect=RuntimeError('unavailable')):
+            r = judge.judge(sqlite3.connect(':memory:'), 'x', key='k', endpoint=self.serve(H))
         self.assertEqual(r['tier'], 'unjudged')
 
     def test_state_hides_identity_and_distinguishes_author_from_tagger(self):
