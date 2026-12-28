@@ -2,7 +2,8 @@
 """Refresh Last Watch over a trailing window of N days: one deterministic, restartable run.
 
 Runbook (a person could do each step by hand):
-  1. connections  read who you follow or are connected to on LinkedIn, X, Instagram and TikTok in the visible Last Watch browser
+  1. connections  read who you follow or are connected to on LinkedIn, X, Instagram and TikTok in the visible Last Watch browser;
+                  each list only when the stored one is a week old (the connection_days setting)
   2. bluesky      read who you follow on Bluesky from the public API
   3. crossref     match those connections to the people you actually message
   4. watchlist    sample each watched person's profile on every network, keeping the last N days
@@ -36,10 +37,12 @@ import graph_store  # noqa: E402
 import last_watch as lw  # noqa: E402
 import settings  # noqa: E402
 from pilot import youtube_channel  # noqa: E402
+from watchlist import read_db  # noqa: E402
 
 CONNECTION_SITES = {'linkedin': 'connection', 'x': 'following', 'instagram': 'following', 'tiktok': 'following'}
 LOCK_SECONDS = 4 * 3600  # a lock older than any plausible run belongs to a crashed one
-CONNECTION_GRACE = timedelta(days=7)  # a failed connection read may lean on a snapshot this recent; older is a failure
+CONNECTION_GRACE = timedelta(days=7)  # a failed connection read may lean on a snapshot this long past due; older is a failure
+UNREAD = 'Not read: '  # pilot names each source it could not read on a line starting like this
 MIN_KEEP = 0.8  # a new snapshot smaller than this share of the old one is treated as a failed read
 
 
@@ -50,6 +53,7 @@ class Step:
     needs_browser: bool = False
     timeout: int = 600
     ingest: tuple = field(default=None)  # (platform, relation, out_path) for connection snapshots
+    grace: timedelta = CONNECTION_GRACE  # how old a kept snapshot may be when this read fails
 
 
 def default_data():
@@ -133,17 +137,31 @@ def drop_lock(path):
     path.unlink(missing_ok=True)
 
 
-def plan(a, browser_up, started=None):
+def connections_due(db_path, days, today):
+    """(sites to read now, {site: UTC date of its stored snapshot}). Days are calendar days, so a run that starts a few
+    minutes earlier than last week's still counts as a week later. A list never stored is always due."""
+    last = {}
+    if db_path.is_file():
+        with closing(read_db(db_path)) as db:
+            for site, relation in CONNECTION_SITES.items():
+                at, = db.execute('SELECT MAX(collected_at) FROM connection WHERE platform=? AND relation=?', (site, relation)).fetchone()
+                if at:
+                    last[site] = lw.stamp(at).astimezone(timezone.utc).date()
+    return {s for s in CONNECTION_SITES if s not in last or (today - last[s]).days >= days}, last
+
+
+def plan(a, browser_up, started=None, due=frozenset(CONNECTION_SITES)):
     data = a.data
     result = str(data / 'Pilot/latest-result.json')
     g = str(data / 'graph.db')
     steps = []
     if not a.skip_connections:
         for site, relation in CONNECTION_SITES.items():
-            if browser_up:
+            if browser_up and site in due:
                 out = str(data / 'Pilot' / f'{site}-connections.json')
                 steps.append(Step(f'connections {site}', ['node', str(ROOT / 'connections_collector.mjs'), '--platform', site,
-                                                          '--port', str(a.port), '--out', out], True, 1500, (site, relation, out)))
+                                                          '--port', str(a.port), '--out', out], True, 1500, (site, relation, out),
+                                  CONNECTION_GRACE + timedelta(days=a.connection_days)))
         if a.bluesky_actor:
             steps.append(Step('bluesky follows', [sys.executable, str(LAST_WATCH), 'bluesky', '--db', g, '--actor', a.bluesky_actor], False, 120))
         steps.append(Step('crossref', [sys.executable, str(LAST_WATCH), 'graph', '--db', g, 'crossref'], False, 120))
@@ -187,11 +205,11 @@ def plan(a, browser_up, started=None):
     return steps
 
 
-def skipped(a, browser_up):
+def skipped(a, browser_up, due=frozenset(CONNECTION_SITES)):
     """Steps that were wanted but cannot run, so the report can say what is missing."""
     if browser_up:
         return []
-    out = [] if a.skip_connections else [f'connections {s}' for s in CONNECTION_SITES]
+    out = [] if a.skip_connections else [f'connections {s}' for s in CONNECTION_SITES if s in due]
     return out + ['watchlist', 'facebook feed', 'instagram following'] + (['Hub lobby'] if getattr(a, 'hub', False) else [])
 
 
@@ -204,7 +222,7 @@ def keep_recent_snapshot(result, step, db_path, now):
     platform, relation, _ = step.ingest
     with closing(graph_store.connect(db_path)) as db:
         latest, = db.execute('SELECT MAX(collected_at) FROM connection WHERE platform=? AND relation=?', (platform, relation)).fetchone()
-    if latest and now - lw.stamp(latest) <= CONNECTION_GRACE:
+    if latest and now - lw.stamp(latest) <= step.grace:
         result['kept'] = f'kept the previous {platform} snapshot from {latest[:10]}'
 
 
@@ -213,7 +231,10 @@ def run_step(step, db_path, now=None):
     result = {'step': step.name, 'started': datetime.now(timezone.utc).isoformat(timespec='seconds')}
     try:
         proc = subprocess.run(step.argv, capture_output=True, text=True, timeout=step.timeout)
-        result.update(exit=proc.returncode, tail=(proc.stdout + proc.stderr).strip().splitlines()[-6:])
+        lines = (proc.stdout + proc.stderr).strip().splitlines()
+        result.update(exit=proc.returncode, tail=lines[-6:])
+        if unread := [line.removeprefix(UNREAD) for line in lines if line.startswith(UNREAD)]:
+            result['problems'] = unread
         ok = proc.returncode == 0
         if ok and step.ingest:
             platform, relation, out = step.ingest
@@ -237,7 +258,7 @@ def run_step(step, db_path, now=None):
 
 SETTINGS = {  # option -> setting; an option left off the command line takes the settings file's value
     'window_days': 'post_window_days', 'self_name': 'self_names', 'bluesky_actor': 'bluesky_actor',
-    'beeper_index': ('beeper_index', lambda v: Path(v) if v else None), 'per_network': 'per_network',
+    'beeper_index': ('beeper_index', lambda v: Path(v) if v else None), 'per_network': 'per_network', 'connection_days': 'connection_days',
     'bluesky': 'bluesky_feed', 'judge_new': 'judge_new', 'hub': 'hub', 'mastodon': 'mastodon', 'youtube': 'youtube',
     'youtube_channel': ('youtube_channels', lambda v: [f"{c['channel']}={c['name']}" for c in v]),
     'facebook': 'facebook', 'instagram': 'instagram', 'display_timezone': 'display_timezone',
@@ -254,6 +275,7 @@ def main(argv=None):
     ap.add_argument('--bluesky-actor', help='Your Bluesky handle or DID; enables Bluesky follows and the Bluesky feed')
     ap.add_argument('--beeper-index', type=Path, help='Beeper index.db for reply routes and Instagram handles')
     ap.add_argument('--per-network', type=int, help='Profiles to sample per network per run')
+    ap.add_argument('--connection-days', type=int, help='Re-read each connection list when the stored one is this many days old')
     ap.add_argument('--bluesky', action='store_true', help='Also read matched contacts\' public Bluesky posts (no account needed)')
     ap.add_argument('--judge-new', action='store_true', help='Score uncached eligible posts with Jev')
     ap.add_argument('--hub', action='store_true', help='Read the signed-in Hub lobby locally')
@@ -292,7 +314,11 @@ def main(argv=None):
     if not up and a.launch_browser and not a.dry_run:
         up = launch_browser(a.data, a.port)
     started = datetime.now(timezone.utc).isoformat(timespec='seconds')
-    steps, gaps = plan(a, up, started), skipped(a, up)
+    due, last_read = connections_due(a.data / 'graph.db', a.connection_days, datetime.now(timezone.utc).date())
+    steps, gaps = plan(a, up, started, due), skipped(a, up, due)
+    if not a.skip_connections:
+        for site in (s for s in CONNECTION_SITES if s not in due):
+            print(f'KEEP connections {site}: read {last_read[site]}, next {last_read[site] + timedelta(days=a.connection_days)}', flush=True)
     if a.dry_run:
         for s in steps:
             print(f'{s.name}: {" ".join(s.argv)}')
@@ -321,6 +347,8 @@ def run(a, steps, gaps, up, started):
         for line in outcome.get('tail', []):
             if line.startswith('Jev: '):
                 print(line, flush=True)
+    for problem in [p for s in report['steps'] for p in s.get('problems', [])]:
+        print(UNREAD + problem, flush=True)
     for g in gaps:
         print(f'SKIP {g}: open the Last Watch browser (port {a.port}) and sign in', flush=True)
     report['ok'] = all(passed(s) for s in report['steps']) and not gaps

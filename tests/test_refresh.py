@@ -1,5 +1,6 @@
-import io, json, tempfile, unittest
+import io, json, sys, tempfile, unittest
 from contextlib import closing, redirect_stderr, redirect_stdout
+from datetime import date, timedelta
 from pathlib import Path
 
 import test_zeitgeist  # exposes scripts on import path
@@ -12,7 +13,7 @@ class Args:
         base = dict(data=Path('/d'), window_days=30, self_name=['Sam Owner'], bluesky_actor='me.bsky.social', per_network=3,
                     instagram=True, facebook=True, bluesky=False, port=9333, networks=None, display_timezone='America/Los_Angeles', skip_connections=False, beeper_index=Path('/b/index.db'),
                     email_to='me@example.org', dashboard_url='https://dashboard.example/', youtube_channel=[],
-                    new_days=30, dismiss_days=30)
+                    new_days=30, dismiss_days=30, connection_days=7)
         base.update(kw)
         self.__dict__.update(base)
 
@@ -135,7 +136,7 @@ class Plan(unittest.TestCase):
         names = self.names(refresh.plan(Args(), browser_up=True))
         self.assertNotIn('email', names)
 
-    def test_instagram_and_tiktok_following_are_read_daily(self):
+    def test_every_connection_list_is_read_when_all_are_due(self):
         names = self.names(refresh.plan(Args(), True))
         self.assertIn('connections instagram', names)
         self.assertIn('connections tiktok', names)
@@ -180,6 +181,57 @@ class Daily(unittest.TestCase):
             refresh.drop_lock(lock)
             self.assertFalse(lock.exists())
             self.assertTrue(refresh.take_lock(lock, now=5000))
+
+
+class ConnectionsDue(unittest.TestCase):
+    """The long connection lists are re-read weekly, so the daily run spends its time on profiles."""
+    TODAY = date(2026, 12, 16)
+
+    def due(self, stored, days=7):
+        with tempfile.TemporaryDirectory() as d:
+            db_path = Path(d) / 'graph.db'
+            with closing(graph_store.connect(db_path)) as db:
+                for site, at in stored.items():
+                    graph_store.ingest_connections(db, site, refresh.CONNECTION_SITES[site], [('Ada Example', 'ada')], now=at)
+            return refresh.connections_due(db_path, days, self.TODAY)
+
+    def test_a_list_is_due_after_the_interval_and_not_before(self):
+        due, last = self.due({'linkedin': '2026-12-09T23:00:00+00:00', 'x': '2026-12-10T01:00:00+00:00'})
+        self.assertIn('linkedin', due)      # seven calendar days, even if the clock time is a little earlier
+        self.assertNotIn('x', due)
+        self.assertEqual(last['x'], date(2026, 12, 10))
+
+    def test_a_list_never_read_is_due(self):
+        self.assertEqual(self.due({})[0], set(refresh.CONNECTION_SITES))
+        self.assertEqual(refresh.connections_due(Path('/nonexistent/graph.db'), 7, self.TODAY)[0], set(refresh.CONNECTION_SITES))
+
+    def test_only_due_lists_are_planned_and_the_rest_still_happens(self):
+        names = [s.name for s in refresh.plan(Args(), True, due={'x'})]
+        self.assertEqual([n for n in names if n.startswith('connections ')], ['connections x'])
+        self.assertIn('bluesky follows', names)
+        self.assertIn('crossref', names)
+
+    def test_a_list_that_is_not_due_is_not_a_gap_when_the_browser_is_closed(self):
+        gaps = refresh.skipped(Args(), False, due={'x'})
+        self.assertIn('connections x', gaps)
+        self.assertNotIn('connections linkedin', gaps)
+
+    def test_a_failed_weekly_read_keeps_the_snapshot_for_a_week_past_due(self):
+        step = next(s for s in refresh.plan(Args(), True) if s.name == 'connections x')
+        self.assertEqual(step.grace, timedelta(days=14))
+
+
+class Problems(unittest.TestCase):
+    def test_sources_a_step_could_not_read_are_reported_and_printed(self):
+        step = refresh.Step('pilot', [sys.executable, '-c', "print('Not read: Facebook (no posts)'); print('\\n'.join('line %d' % i for i in range(9))); raise SystemExit(1)"])
+        result = refresh.run_step(step, Path('/unused'))
+        self.assertEqual(result['problems'], ['Facebook (no posts)'])
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'Pilot').mkdir()
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(refresh.run(Args(data=Path(d)), [step], [], True, 'now'), 1)
+            self.assertIn('Not read: Facebook (no posts)', out.getvalue())
 
 
 class ConnectionFailure(unittest.TestCase):

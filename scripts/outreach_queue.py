@@ -296,9 +296,12 @@ SCRIPT = '''(() => {
     if (ended && last.ok) { location.reload(); return; }
     if (!ended) { status.textContent = 'The refresh stopped without finishing. Its output is in Pilot/refresh-now.log.'; return; }
     const parts = [];
-    if (last.failed.length) parts.push('failed: ' + last.failed.join(', '));
+    const unread = last.problems || [];   // named only once the page has been rebuilt, so the pilot step did its work
+    if (unread.length) parts.push('could not read: ' + unread.join(', '));
+    const failed = last.failed.filter(step => !(unread.length && step === 'pilot'));
+    if (failed.length) parts.push('failed: ' + failed.join(', '));
     if (last.skipped.length) parts.push('skipped: ' + last.skipped.join(', '));
-    status.textContent = 'The refresh finished with problems' + (parts.length ? ' (' + parts.join('; ') + ')' : '') + '. This page still shows the previous run.';
+    status.textContent = 'The refresh finished with problems' + (parts.length ? ' (' + parts.join('; ') + ')' : '') + '. ' + (unread.length ? 'Reload to see the new page.' : 'This page still shows the previous run.');
   };
   const unreachable = () => { button.hidden = true; status.textContent = 'Refresh now is unavailable: Matching could not be reached.'; };
   const poll = () => get().then(show).catch(() => { status.textContent = 'Lost touch with Matching; checking again shortly.'; setTimeout(poll, POLL); });

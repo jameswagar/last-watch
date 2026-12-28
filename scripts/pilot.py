@@ -85,7 +85,7 @@ def sample_health(db, platform, examined, observed='9999'):
     return ('thin sample' if examined < usual / 2 else 'fresh'), usual
 
 
-def known_people(graph, self_names):
+def known_people(graph, self_names, platforms=PLATFORMS):
     candidates = {}
     for platform, account, norm, name, tier in graph.execute('''
         SELECT DISTINCT l.platform,l.account,c.norm,c.name,l.tier FROM link l JOIN contact c ON c.id=l.contact_id
@@ -94,7 +94,7 @@ def known_people(graph, self_names):
         if tier not in graph_store.AUTO_TIERS:
             continue
         key = account_key(platform, account)
-        if platform in PLATFORMS and key and norm and norm not in self_names:
+        if platform in platforms and key and norm and norm not in self_names:
             candidates.setdefault((platform, key), {})[norm] = name
     return {key: next(iter(people.items())) for key, people in candidates.items() if len(people) == 1}
 
@@ -180,7 +180,7 @@ def collect(args, db, people, now, platform, facebook=None):
                 partial = f"{len(failed)} of {len(channels)} channels unreadable: {', '.join(failed)}"
         else:
             if not accounts:
-                raise ValueError('No matched Bluesky accounts configured')
+                return {**state, 'status': 'no matched accounts', 'accounts': 0}
             observed = now
             raw = [(p['actor'], lw.stamp(p['at']), p['text'], p['url'], None) for did in sorted(accounts)
                    for p in lw.bsky_posts(did, now - HISTORY, page_cap=5)]
@@ -355,7 +355,7 @@ def coverage_summary(result):
         sampled = f" · {status['matched']} matched of {status['examined']} examined" if 'examined' in status else ''
         if status['status'] == 'thin sample' and status.get('usual'):
             sampled += f" (usual {status['usual']})"
-        if status.get('error') and status['status'] in USABLE:
+        if status.get('error'):
             sampled += f" · {status['error']}"
         rows.append({'network': network_name(platform), 'status': status['status'] + sampled, 'last_ok': status['last_ok']})
     for platform in DISPLAY_SOURCES:
@@ -607,6 +607,9 @@ def main(argv=None):
             if r['account'] and r['id'] not in {graph_store.norm(n) for n in args.self_name}:
                 people.setdefault((r['platform'], account_key(r['platform'],r['account'])), (r['id'],r['name']))
         if feed is not None:
+            # The Following feed carries everyone linked, not only the watched; a watched person's own mapping wins.
+            for key, person in known_people(graph, {graph_store.norm(n) for n in args.self_name}, ('instagram',)).items():
+                people.setdefault(key, person)
             captured = lw.stamp(feed['collected_at']) if feed.get('collected_at') else None
             usable = feed.get('status') == 'sampled' and captured is not None and captured <= now
             matched = []
@@ -615,7 +618,8 @@ def main(argv=None):
                     if ('instagram',row['actor']) in people and lw.valid_web(row['url']) and now-HISTORY <= lw.stamp(row['at']) <= now:
                         matched.append({**row,'platform':'instagram','fresh_sample': now-captured < FRESH})
             coverage['instagram'] = {'status': ('bounded Following sample' if now-captured < FRESH else 'stale Following sample') if usable else 'unavailable',
-                                     'last_ok': lw.iso(captured) if usable else None, 'matched': len(matched), 'examined': len(feed['posts'])}
+                                     'last_ok': lw.iso(captured) if usable else None, 'matched': len(matched), 'examined': len(feed['posts']),
+                                     **({} if usable else {'error': 'Instagram returned no readable feed posts'})}
             direct = {**direct, 'posts': [*matched, *direct['posts']]}
         # Direct samples can contribute highlights without suggesting the feed has full coverage.
         profile_urls = set()
@@ -717,5 +721,7 @@ def main(argv=None):
             print('No qualifying updates in the fresh sources.' if fresh_history else 'No fresh contact posts available to evaluate.')
         for platform, status in coverage.items():
             print(f"{network_name(platform)}: {status['status']} (last successful capture: {status['last_ok'] or 'none'}; {status['matched']} matched posts in this run)")
-    unavailable = any(coverage[p].get('error') for p in ('thereal', 'mastodon', 'youtube'))
-    return int(bool(unavailable or (stats and stats['pending'])))
+    unread = {p: s['error'] for p, s in coverage.items() if s.get('error')}  # every enabled source; one not enabled has no error
+    for platform, why in unread.items():
+        print(f'Not read: {network_name(platform)} ({why})', file=sys.stderr)  # refresh.py reports these lines
+    return int(bool(unread or (stats and stats['pending'])))

@@ -70,6 +70,49 @@ class LiveJudgment(unittest.TestCase):
 
 
 class Pilot(unittest.TestCase):
+    def test_an_enabled_source_that_cannot_be_read_fails_the_run_but_still_builds_the_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            p.chmod(0o700)
+            with graph_store.connect(p / 'graph.db') as db:
+                graph_store.ingest_contacts(db, [('a', 'Ada Example')], 'test')
+                graph_store.crossref(db)
+            broken = p / 'instagram.json'
+            broken.write_text(json.dumps({'status': 'unavailable', 'posts': []}))
+            for extra, name in ((['--facebook-capture', str(p / 'missing.json')], 'Facebook'), (['--instagram-following', str(broken)], 'Instagram')):
+                page = p / f'{name}.html'
+                r = subprocess.run([sys.executable, str(ROOT / 'last-watch'), 'pilot', '--graph', str(p / 'graph.db'), '--state', str(p / 'history.db'),
+                                    '--as-of', NOW, '--dashboard', str(page), *extra], text=True, capture_output=True)
+                self.assertEqual(r.returncode, 1, name)
+                self.assertIn(f'Not read: {name} (', r.stderr)
+                self.assertRegex(page.read_text(), rf'<strong>{name}</strong> — [^<]*(No such file|FileNotFoundError|no readable feed posts)')
+
+    def test_bluesky_with_nobody_matched_is_not_a_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            p.chmod(0o700)
+            graph_store.connect(p / 'graph.db').close()
+            data = self.pilot_cmd(p, '--bluesky')
+            self.assertEqual(data['coverage']['bluesky']['status'], 'no matched accounts')
+            self.assertNotIn('error', data['coverage']['bluesky'])
+
+    def test_instagram_feed_posts_from_linked_people_nobody_watches_are_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            p.chmod(0o700)
+            with graph_store.connect(p / 'graph.db') as db:
+                graph_store.ingest_contacts(db, [('a', 'Ada Example'), ('b', 'Bo Example')], 'test')
+                graph_store.ingest_connections(db, 'instagram', 'following', [('Ada Example', 'ada'), ('Bo Example', 'bo')], NOW)
+                graph_store.crossref(db)
+            feed, profiles = p / 'ig.json', p / 'profiles.json'
+            feed.write_text(json.dumps({'status': 'sampled', 'collected_at': NOW, 'posts': [
+                {'actor': a, 'url': f'https://www.instagram.com/p/{a}/', 'at': NOW, 'text': 'I got promoted!'} for a in ('ada', 'bo', 'stranger')]}))
+            # A watched person's own account mapping wins over the graph's.
+            profiles.write_text(json.dumps({'posts': [], 'coverage': [{'account': 'bo', 'id': 'cy example', 'name': 'Cy Example', 'platform': 'instagram', 'status': 'not-checked'}]}))
+            data = self.pilot_cmd(p, '--instagram-following', str(feed), '--profile-data', str(profiles))
+            self.assertEqual(data['coverage']['instagram']['matched'], 2)
+            self.assertEqual({i['name'] for i in data['items']}, {'Ada Example', 'Cy Example'})
+
     def pilot_cmd(self, p, *extra):
         cmd = [sys.executable, str(ROOT / 'last-watch'), 'pilot', '--graph', str(p / 'graph.db'), '--state', str(p / 'history.db'),
                '--as-of', NOW, '--json', *extra]
@@ -175,9 +218,9 @@ class Pilot(unittest.TestCase):
             feed.write_text(json.dumps({'source':'facebook_friends_feed','collected_at':NOW,'posts':[sample, sample, older, {**sample, 'authorLink':'https://www.facebook.com/somebody', 'link':'https://www.facebook.com/somebody/posts/456'}]}))
             page = p / 'index.html'
             cmd = [sys.executable, str(ROOT / 'last-watch'), 'pilot', '--graph', str(p / 'graph.db'), '--state', str(p / 'history.db'), '--as-of', NOW, '--dashboard', str(page), '--facebook-capture', str(feed), '--json']
-            def run(command):
+            def run(command, code=0):
                 result = subprocess.run(command, text=True, capture_output=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.returncode, code, result.stderr)
                 return result.stdout
             first = run(cmd)
             self.assertEqual(first, run(cmd))
@@ -202,7 +245,7 @@ class Pilot(unittest.TestCase):
             self.assertEqual([row['url'] for row in data['catch_up']], [older['link']])
             with sqlite3.connect(p / 'history.db') as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM history').fetchone()[0], 2)
-            failed = json.loads(run(cmd[:-3] + ['--facebook-capture', str(p / 'missing.json'), '--json']))
+            failed = json.loads(run(cmd[:-3] + ['--facebook-capture', str(p / 'missing.json'), '--json'], code=1))
             self.assertEqual(failed['coverage']['facebook']['status'], 'stale')
             self.assertEqual(failed['items'], [])
             self.assertIn('No fresh contact posts available to evaluate.', page.read_text())

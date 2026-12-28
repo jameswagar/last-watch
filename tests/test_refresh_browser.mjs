@@ -37,6 +37,12 @@ await withDashboard(async ({origin, data, setListenerDown}) => {
     assert.deepEqual(await state(ev), {button: true,
       text: 'The refresh finished with problems (failed: pilot). This page still shows the previous run.'});
 
+    await writeFile(join(data, 'outcome'), 'unread');                            // the page was rebuilt, but a source could not be read
+    await ev(`${box}.querySelector('button').click()`);
+    await waitFor(ev, `${box}.querySelector('[role=status]').textContent.includes('could not read')`, 25);
+    assert.deepEqual(await state(ev), {button: true,
+      text: 'The refresh finished with problems (could not read: Facebook (no posts)). Reload to see the new page.'});
+
     setListenerDown(true);                                                       // never a dead button
     await ev(`location.reload()`);
     await waitFor(ev, `document.readyState === 'complete' && ${box}.querySelector('[role=status]').textContent !== ''`, 8);

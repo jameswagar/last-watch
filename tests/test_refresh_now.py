@@ -54,7 +54,7 @@ class Status(unittest.TestCase):
         report(self.data, [('watchlist', True, 10), ('pilot', False, 5)], skipped=['watchlist'], ok=False)
         last = refresh_now.status(self.data, False, None)['last']
         self.assertEqual(last, {'started': '2026-12-17T16:00:20+00:00', 'finished': '2026-12-17T16:27:49+00:00', 'ok': False,
-                                'failed': ['pilot'], 'skipped': ['watchlist']})
+                                'failed': ['pilot'], 'skipped': ['watchlist'], 'problems': []})
 
     def test_usual_length_counts_only_the_steps_a_posts_refresh_runs(self):
         report(self.data)

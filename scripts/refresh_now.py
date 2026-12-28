@@ -44,7 +44,8 @@ def status(data, alive, pressed):
     if report is not None:
         steps = report.get('steps', [])
         last = {'started': report.get('started'), 'finished': report.get('finished'), 'ok': bool(report.get('ok')),
-                'failed': [s['step'] for s in steps if not refresh.passed(s)], 'skipped': list(report.get('skipped', []))}
+                'failed': [s['step'] for s in steps if not refresh.passed(s)], 'skipped': list(report.get('skipped', [])),
+                'problems': [p for s in steps for p in s.get('problems', [])]}
         posts = [s['seconds'] for s in steps if not s['step'].startswith('connections ') and s['step'] not in NOT_A_POSTS_STEP]
         typical = math.ceil(sum(posts) / 60) if posts else None
     return {'running': since is not None, 'since': since, 'last': last, 'typical_minutes': typical}

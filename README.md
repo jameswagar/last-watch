@@ -31,7 +31,8 @@ calendar (Google) ─┘   (ranked)            accounts    └─ Bluesky, Masto
    Bluesky follows, Facebook friends) are read and matched to those people. A link is automatic when the full name, or
    a known nickname, matches exactly one connection on that network; those posts are labeled
    **Matched by name only** until you confirm them on the **Matching** page. People you talk to are also
-   searched for weekly, those not connected anywhere first (see **Not yet connected** below).
+   searched for weekly, those not connected anywhere first (see **Not yet connected** below). The LinkedIn, X,
+   Instagram and TikTok lists are long, so each is re-read weekly (**Re-read connection lists every** in Settings).
 3. **Their posts.** A daily refresh samples the Facebook Friends feed, the Instagram Following feed,
    watched people's profiles on LinkedIn, X, Instagram, TikTok and Facebook, the THE REAL members' hub,
    and public Bluesky, Mastodon and YouTube feeds.
@@ -52,7 +53,7 @@ calendar (Google) ─┘   (ranked)            accounts    └─ Bluesky, Masto
    (`/matching/snooze`).
    Reached out, Snooze 24 hours and Not relevant on a single post are kept in the browser only.
    **Refresh now**, beside "Latest run", starts a refresh on demand and reloads the page when it ends
-   cleanly; a failed run names its failed or skipped steps and leaves the page as it was. Only one
+   cleanly; otherwise it names what failed, was skipped or could not be read, and says whether the page is new. Only one
    refresh runs at a time, so while any is running (the daily one included) the page says so instead.
    The button appears only when the Matching listener is started with `--refresh-command`, the
    command it runs, for example a posts-only refresh with no email:
