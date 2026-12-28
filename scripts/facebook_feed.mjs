@@ -43,24 +43,9 @@ function ageToDate(text) {
 const pageState = await ev(`(() => { const t = document.body.innerText; return /Something went wrong|Sorry, something went wrong|temporarily unavailable|Please try again later/i.test(t) ? 'platform_error' : /Log in|Create new account/.test(t) && !document.querySelector('[role="main"]') ? 'login_required' : 'ok'; })()`);
 if (pageState !== 'ok') { console.error(JSON.stringify({ state: pageState, hint: pageState === 'platform_error' ? 'Facebook returned an error page; check metastatus.com / Downdetector before retrying' : 'sign in again in the Last Watch browser' })); process.exit(3); }
 const seen = new Map(); let idle = 0;
-async function harvest() {
-  const { nodes } = await send('Accessibility.getFullAXTree');
-  const links = nodes.filter(x => !x.ignored && x.role?.value === 'link' && AGE.test(x.name?.value || '') && x.backendDOMNodeId);
-  let tagged = 0;
-  for (const link of links) {
-    try {
-      const { object } = await send('DOM.resolveNode', { backendNodeId: link.backendDOMNodeId });
-      await send('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: `function(age){ this.setAttribute('data-lw-age', age); }`, arguments: [{ value: link.name.value }] });
-      tagged++;
-    } catch { /* node scrolled away between calls */ }
-  }
-  // Facebook swaps in the real permalink only on hover, so hover each visible age link like a pointer would.
-  const spots = await ev(`(() => Array.from(document.querySelectorAll('a[data-lw-age]:not([data-lw-done])')).map((l, i) => { l.setAttribute('data-lw-idx', i); const b = l.getBoundingClientRect(); return { i, x: b.x + b.width / 2, y: b.y + b.height / 2, ok: b.width > 0 && b.height > 0 && b.y > 60 && b.y < innerHeight - 20 }; }))()`);
-  for (const spot of spots.filter(x => x.ok)) {
-    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: spot.x, y: spot.y });
-    await delay(350);
-    await ev(`(() => { const l = document.querySelector('a[data-lw-idx="${spot.i}"]'); if (l) { l.setAttribute('data-lw-href', l.href); l.setAttribute('data-lw-done', '1'); } })()`);
-  }
+let expandClicks = 0;
+// Open "See more" on the posts on screen, then read every post whose date link matches.
+async function readPosts(links) {
   const expanded = await ev(`(() => {
     let clicks = 0;
     for (const message of document.querySelectorAll('[data-ad-rendering-role="story_message"]')) {
@@ -78,7 +63,7 @@ async function harvest() {
     return clicks;
   })()`);
   if (expanded) await delay(350);
-  const rows = await ev(`(() => Array.from(document.querySelectorAll('a[data-lw-age]')).map(link => {
+  const rows = await ev(`(() => Array.from(document.querySelectorAll('${links}')).map(link => {
     let c = link;
     while (c.parentElement && !c.parentElement.matches('[role="feed"],[role="main"]') && c.parentElement.querySelectorAll('[data-ad-rendering-role="profile_name"]').length <= 1) c = c.parentElement;
     const who = c.querySelector('[data-ad-rendering-role="profile_name"]');
@@ -87,15 +72,40 @@ async function harvest() {
     return { age: link.getAttribute('data-lw-age'), link: (link.getAttribute('data-lw-href') || link.href).replace(/[?&]__cft__.*/, ''), hovered: link.hasAttribute('data-lw-done'), author: who ? clean(who.innerText).replace(/ Accounts with a verified badge.*/, '') : '', text: msg.trim(),
       authorLink: who?.querySelector('a[href]')?.href.replace(/[?&]__cft__.*/, '') || '' };
   }))()`);
-  return { rows, tagged, expanded };
+  expandClicks += expanded;
+  return rows;
 }
 
-let expandClicks = 0;
+async function harvest() {
+  const { nodes } = await send('Accessibility.getFullAXTree');
+  const links = nodes.filter(x => !x.ignored && x.role?.value === 'link' && AGE.test(x.name?.value || '') && x.backendDOMNodeId);
+  for (const link of links) {
+    try {
+      const { object } = await send('DOM.resolveNode', { backendNodeId: link.backendDOMNodeId });
+      await send('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: `function(age){ this.setAttribute('data-lw-age', age); }`, arguments: [{ value: link.name.value }] });
+    } catch { /* node scrolled away between calls */ }
+  }
+  // Facebook swaps in the real permalink only on hover, so bring each new age link on screen and hover it. Read as we go:
+  // "See more" is only pressed on screen, and Facebook unloads posts scrolled far away.
+  const rows = [];
+  const pending = await ev(`Array.from(document.querySelectorAll('a[data-lw-age]:not([data-lw-done])')).map(l => { l.dataset.lwIdx ||= String(window.__lwLinks = (window.__lwLinks || 0) + 1); return l.dataset.lwIdx; })`);
+  for (const i of pending) {
+    const found = await ev(`(() => { const l = document.querySelector('a[data-lw-idx="${i}"]'); l?.scrollIntoView({ block: 'center' }); return !!l; })()`);
+    if (!found) continue;
+    await delay(400);
+    const spot = await ev(`(() => { const b = document.querySelector('a[data-lw-idx="${i}"]')?.getBoundingClientRect(); return b?.width && b.height ? { x: b.x + b.width / 2, y: b.y + b.height / 2 } : null; })()`);
+    if (!spot) continue;
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...spot });
+    await delay(350);
+    await ev(`(() => { const l = document.querySelector('a[data-lw-idx="${i}"]'); if (l) { l.setAttribute('data-lw-href', l.href); l.setAttribute('data-lw-done', '1'); } })()`);
+    rows.push(...await readPosts('a[data-lw-done]'));
+  }
+  return [...rows, ...await readPosts('a[data-lw-age]')];
+}
+
 for (let i = 0; i < maxScrolls && idle < 6 && !(i > 15 && seen.size === 0); i++) {
   const before = seen.size;
-  const { rows, expanded } = await harvest();
-  expandClicks += expanded;
-  for (const r of rows) {
+  for (const r of await harvest()) {
     if (!r.author) continue;
     const real = /\/(posts|videos|reel|photo)|pfbid|story_fbid|permalink/.test(r.link);
     if (!real) r.link = '';
@@ -112,6 +122,8 @@ for (let i = 0; i < maxScrolls && idle < 6 && !(i > 15 && seen.size === 0); i++)
   await delay(2600 + Math.floor(Math.random() * 1600));
 }
 const posts = [...seen.values()];
-writeFileSync(out, JSON.stringify({ source: 'facebook_friends_feed', collected_at: startedAt.toISOString(), posts }, null, 2), { mode: 0o600 });
+// Only when nothing was read: a post sharing something since deleted shows the same words.
+const gone = !posts.length && await ev(`/This content isn.t available right now/i.test(document.body.innerText)`);
+writeFileSync(out, JSON.stringify({ source: 'facebook_friends_feed', collected_at: startedAt.toISOString(), state: gone ? 'profile-unavailable' : 'ok', posts }, null, 2), { mode: 0o600 });
 console.log(JSON.stringify({ posts: posts.length, authors: new Set(posts.map(p => p.author)).size, withText: posts.filter(p => p.text).length, withDate: posts.filter(p => p.at).length, expandClicks }));
 ws.close();

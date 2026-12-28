@@ -5,6 +5,10 @@
   caption(title) {
     return title.match(/ on Instagram: "([\s\S]*)"$/)?.[1].trim() || '';
   },
+  // Instagram's own notice on an empty profile, on a line of its own next to a count of zero.
+  noPostsYet(text) {
+    return /^0 posts$/im.test(text) && /^no posts yet$/im.test(text);
+  },
   context(article) {
     const link = article.querySelector('a[href*="/explore/locations/"]');
     const slug = link?.getAttribute('href').match(/\/explore\/locations\/\d+\/([^/]+)/)?.[1] || '';

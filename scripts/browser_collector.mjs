@@ -114,7 +114,7 @@ try {
         await delay(1200);
         grid = await evalJS(`Array.from(document.querySelectorAll('a[href*="/p/"],a[href*="/reel/"]')).map(a => ({href:a.getAttribute('href'), pinned: !!a.querySelector('svg[aria-label="Pinned post icon"],svg[aria-label="Pinned"]')}))`);
       }
-      if (!grid.length) return { state: 'no_readable_posts' };
+      if (!grid.length) return { state: await evalJS(`(${IG_POST}).noPostsYet(document.body.innerText)`) ? 'no-posts-yet' : 'no_readable_posts' };
       const limit = Number(args['posts-per-profile'] ?? 9);
       const posts = [];
       for (const item of grid.filter(item => !item.pinned).slice(0, limit)) {

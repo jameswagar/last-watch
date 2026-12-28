@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Synthetic Facebook profile</title>
+<style>body { margin: 0 } .post { height: 900px } .age { display: inline-block }</style>
+<div role="main"></div>
+<script>
+// Behaves like a Facebook profile: a date link points at the profile until the pointer is on it, "See more" hides the
+// end of a post, and a post scrolled far off screen is unloaded. ?gone shows the page for an account that is not there.
+const main = document.querySelector('[role="main"]');
+if (location.search.includes('gone')) {
+  main.innerText = "This content isn't available right now\nWhen this happens, it's usually because the owner only shared it with a small group of people.";
+} else {
+  for (const n of [1, 2, 3, 4]) {
+    const post = document.createElement('div');
+    post.className = 'post';
+    post.innerHTML = `<div data-ad-rendering-role="profile_name"><a href="https://www.facebook.com/ada">Ada Example</a></div>
+      <a class="age" aria-label="October ${n}" href="https://www.facebook.com/ada?__cft__=x">xOxcxt</a>
+      <div data-ad-rendering-role="story_message"><span>Post ${n} begins</span> <div role="button">See more</div></div>`;
+    const age = post.querySelector('.age');
+    age.addEventListener('mouseover', () => { age.href = `https://www.facebook.com/ada/posts/${n}?__cft__=x`; });
+    post.querySelector('[role="button"]').addEventListener('click', e => { e.target.previousElementSibling.innerText += ' and ends'; e.target.remove(); });
+    main.append(post);
+  }
+  addEventListener('scroll', () => {
+    for (const post of document.querySelectorAll('.post')) {
+      const b = post.getBoundingClientRect();
+      if (b.bottom < -1000) post.innerHTML = '';
+    }
+  });
+}
+</script>

@@ -20,6 +20,18 @@ class ProfileCoverage(unittest.TestCase):
         self.assertEqual([p['text'] for p in posts], ['I got married!'])
         self.assertEqual(watchlist.facebook_sample(target, {**data, 'posts': []})[0]['status'], 'not-readable')
 
+    def test_an_empty_facebook_read_says_why(self):
+        target = {'id':'d','name':'Ada Example','platform':'facebook','account':'https://facebook.com/ada'}
+        own = {'authorLink':'https://www.facebook.com/ada','age':'1 hour ago','link':'https://www.facebook.com/ada/posts/1','text':''}
+        other = {'authorLink':'https://www.facebook.com/other','age':'1 hour ago','link':'https://www.facebook.com/other/posts/2','text':'Not Ada'}
+        def status(posts, state='ok'):
+            return watchlist.facebook_sample(target, {'collected_at':'2026-12-14T12:00:00Z','state':state,'posts':posts})[0]['status']
+        self.assertEqual(status([], 'profile-unavailable'), 'profile-unavailable')
+        self.assertEqual(status([other]), 'no-posts-of-their-own')
+        self.assertEqual(status([own, other]), 'only-posts-without-words')
+        self.assertEqual(status([{**own, 'text':'Hello', 'link':''}, other]), 'not-readable')  # a post was there and could not be kept
+        self.assertEqual(status([{**own, 'text':'Hello'}]), 'sampled')
+
 
 class ProfileTargets(unittest.TestCase):
     def plan(self, links):
@@ -182,7 +194,8 @@ class ReadChecks(unittest.TestCase):
 class ReadDepth(unittest.TestCase):
     def test_a_profile_that_stays_empty_keeps_its_warning(self):
         warning = ['no posts read, though an earlier read found some']
-        for status in ('no-posts-in-window', 'no_readable_posts', 'not-readable', 'no-posts-returned'):
+        for status in ('no-posts-in-window', 'no_readable_posts', 'not-readable', 'no-posts-returned',
+                       'no-posts-yet', 'no-posts-of-their-own', 'only-posts-without-words'):
             first = {'status': status, 'oldest_seen': None}
             self.assertEqual(watchlist.read_checks(first, [], {'oldest_seen': '2026-11-01T00:00:00+00:00'}), warning, status)
             second = {'status': status, 'oldest_seen': None}

@@ -103,7 +103,8 @@ def summarize(target, posts, checked, fallback='not-readable'):
             'oldest_seen': min((p['at'] for p in posts), default=None), 'posts': len(posts)}
 
 
-NOTHING_READ = ('no-posts-in-window', 'no_readable_posts', 'not-readable', 'no-posts-returned')  # not a login wall or an error: those say so
+NOTHING_READ = ('no-posts-in-window', 'no_readable_posts', 'not-readable', 'no-posts-returned', 'no-posts-yet',
+                'no-posts-of-their-own', 'only-posts-without-words')  # not a login wall or an error: those say so
 REPEAT_MIN = 20  # a shorter line twice in a row ("lol") is something people write
 
 
@@ -138,7 +139,17 @@ def facebook_sample(target, data):
         if at and at <= checked:
             posts.append(dict(actor=key, url=p['link'], text=p['text'], at=lw.iso(at), platform='facebook',
                               **({'context': c} if (c := fb_context.parse(p.get('author'))) else {})))
-    return summarize(target, posts, lw.iso(checked)), posts
+    return summarize(target, posts, lw.iso(checked), facebook_nothing(key, data)), posts
+
+
+def facebook_nothing(key, data):
+    """Why a Facebook profile gave no posts, as far as the read can tell; not-readable means it cannot."""
+    if data.get('state', 'ok') != 'ok':
+        return data['state']
+    own = [p for p in data['posts'] if key and fb_key(p['authorLink']) == key]
+    if any(p['text'] for p in own) or not data['posts']:
+        return 'not-readable'
+    return 'only-posts-without-words' if own else 'no-posts-of-their-own'
 
 
 def browser_context(post):

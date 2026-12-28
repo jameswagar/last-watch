@@ -11,6 +11,9 @@ const lib = await readFile(join(here, '../scripts/instagram_post.js'), 'utf8');
 await withFixture(join(here, 'fixtures/instagram_posts.html'), async ev => {
   const run = id => ev(`(${lib}).context(document.getElementById('${id}'))`);
   assert.equal(await ev(`(${lib}).caption('Ada on Instagram: "First\\n\\nSecond 🎉"')`), 'First\n\nSecond 🎉');
+  const empty = text => ev(`(${lib}).noPostsYet(${JSON.stringify(text)})`);
+  assert.equal(await empty('ada\nAda Example\n0 posts\n21 followers\nFollowing\nMessage\nNo posts yet\nSuggested for you'), true);
+  assert.equal(await empty('ada\nAda Example\n12 posts\n21 followers\nNo posts yet, just vibes\nMessage'), false);   // a bio is not the notice
   const located = await run('located');
   assert.equal(located.note, 'At Spiegelgracht');
   assert.equal(located.videos, 1);
