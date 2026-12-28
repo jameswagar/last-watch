@@ -55,6 +55,19 @@ def _neg(day):
     return tuple(-ord(c) for c in day)
 
 
+def closeness(review, today):
+    """How close each person is, 0..1, from message history: half how many months you wrote each other (24 or more is
+    full marks), half how recently (halves every 180 days). A person's records are added up by name."""
+    months, last = {}, {}
+    for p in review.get('people', []):
+        if has_direct_contact(p):
+            norm = g.norm(p['name'])
+            months[norm] = months.get(norm, 0) + p.get('direct_months', 0)
+            last[norm] = max(last.get(norm, ''), p['last_contact'])
+    return {norm: 0.5 * min(months[norm], 24) / 24
+            + 0.5 * 0.5 ** (max((today - date.fromisoformat(last[norm][:10])).days, 0) / 180) for norm in months}
+
+
 def is_new(person, today, new_days=30):
     first = person.get('first_contact')
     return bool(first) and date.fromisoformat(first) >= today - timedelta(days=new_days)

@@ -626,6 +626,9 @@ def main(argv=None):
         people = known_people(graph, {graph_store.norm(n) for n in args.self_name})
         flags = (flag_contacts(graph, db, args.state, lw.load(args.review), lw.load(args.decisions) if args.decisions.is_file() else {}, args.self_name, now,
                                args.display_timezone, args.new_days) if flags_wanted else ([], [], lambda: None))
+        review = lw.load(args.review) if args.review and args.review.is_file() else {'people': []}
+        today = now.astimezone(ZoneInfo(args.display_timezone)).date()
+        closeness = connected.closeness(review, today)
         name_only = name_only_accounts(graph)
         if args.youtube:
             watch_youtube(people, args.youtube_channel)
@@ -694,7 +697,7 @@ def main(argv=None):
             sampled_directly = (post['platform'],post['url']) in profile_urls
             if older or sampled_directly or coverage.get(post['platform'],{}).get('status') in USABLE:
                 label, tier = classify(post, now, cache, stats)
-                (archive if older else items).append({**post, 'label': label, 'tier': tier})
+                (archive if older else items).append({**post, 'label': label, 'tier': tier, 'strength': closeness.get(post['person'], 0.0)})
     result = digest.build(items, now)
     if stats is not None:
         if judge._jev_down:

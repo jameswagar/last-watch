@@ -192,7 +192,8 @@ them; the daily refresh passes both.
 ## Highlights
 
 Jev scores each eligible post once. While Jev is unavailable, Apple Intelligence scores instead, and Jev redoes up to 40
-of those scores per run once it answers again. The foot of the dashboard says how many posts each one scored.
+of those scores per run once it answers again. The foot of the dashboard says how many posts each one scored. Among
+similar news, people you have messaged for more months and more recently rank higher.
 
 ## Privacy
 

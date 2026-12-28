@@ -99,6 +99,41 @@ class ScoredBy(unittest.TestCase):
         self.assertEqual(self.asked, [True] * pilot.RESCORES_PER_RUN + [False])
 
 
+class Closeness(unittest.TestCase):
+    def test_longer_and_more_recent_contact_is_closer(self):
+        from datetime import date
+        import connected
+        row = lambda name, months, last: {'id': name + last, 'name': name, 'direct_months': months, 'last_contact': last}
+        got = connected.closeness({'people': [row('Close Friend', 20, '2026-12-13'), row('Close Friend', 10, '2026-01-01'), row('New Friend', 1, '2026-12-13'),
+                                              row('Old Friend', 20, '2023-01-01'), {'id': 'c', 'name': 'Calendar Only', 'direct_months': 0}]}, date(2026, 12, 14))
+        self.assertGreater(got['close friend'], got['new friend'])
+        self.assertGreater(got['new friend'], got['old friend'] - .5)
+        self.assertGreater(got['close friend'], got['old friend'])
+        self.assertNotIn('calendar only', got)
+        self.assertTrue(all(0 <= v <= 1 for v in got.values()))
+        self.assertGreater(got['close friend'], .95)
+
+    def test_the_closer_person_ranks_first_for_the_same_kind_of_news(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            p.chmod(0o700)
+            names = ['Ada Example', 'Bo Example']
+            with graph_store.connect(p / 'graph.db') as db:
+                graph_store.ingest_contacts(db, [(n, n) for n in names], 'test')
+                graph_store.ingest_connections(db, 'instagram', 'following', [(n, n.split()[0].lower()) for n in names], NOW)
+                graph_store.crossref(db)
+            (p / 'review.json').write_text(json.dumps({'people': [
+                {'id': 'a', 'name': 'Ada Example', 'direct_months': 1, 'first_contact': '2025-01-01', 'last_contact': '2025-01-01'},
+                {'id': 'b', 'name': 'Bo Example', 'direct_months': 24, 'first_contact': '2024-01-01', 'last_contact': '2026-12-13'}]}))
+            (p / 'ig.json').write_text(json.dumps({'status': 'sampled', 'collected_at': NOW, 'posts': [
+                {'actor': a, 'url': f'https://www.instagram.com/p/{a}/', 'at': NOW, 'text': 'I got promoted!'} for a in ('ada', 'bo')]}))
+            r = subprocess.run([sys.executable, str(ROOT / 'last-watch'), 'pilot', '--graph', str(p / 'graph.db'), '--state', str(p / 'h.db'), '--as-of', NOW,
+                                '--json', '--review', str(p / 'review.json'), '--decisions', str(p / 'none.json'), '--instagram-following', str(p / 'ig.json')],
+                               text=True, capture_output=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual([i['name'] for i in json.loads(r.stdout)['items']], ['Bo Example', 'Ada Example'])
+
+
 class Pilot(unittest.TestCase):
     def test_an_enabled_source_that_cannot_be_read_fails_the_run_but_still_builds_the_page(self):
         with tempfile.TemporaryDirectory() as tmp:
