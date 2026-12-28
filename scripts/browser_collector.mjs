@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { record } from './collected.mjs';
 
 // In-page extractors live beside this file so they can be tested in a real browser on fixtures.
 const inPage = name => readFileSync(join(fileURLToPath(new URL('.', import.meta.url)), name), 'utf8');
@@ -26,8 +27,6 @@ const targets = JSON.parse(readFileSync(need('targets'), 'utf8'));
 const outPath = resolve(need('out'));
 const chrome = args.chrome || (platform() === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome');
 const pace = Number(args['pace-ms'] ?? 4500);
-const days = Number(args.days ?? 45);
-const cutoff = Date.now() - days * 86400000;
 
 function inUse(profile) {
   try { execFileSync('pgrep', ['-f', `--user-data-dir=${profile}`], { stdio: 'ignore' }); return true; } catch { return false; }
@@ -252,9 +251,9 @@ try {
     else {
       try { outcome = await adapter(target); } catch (e) { outcome = { state: 'error', error: e.message.slice(0, 120) }; }
     }
-    const fresh = (outcome.posts ?? []).filter(p => !p.at || Date.parse(p.at) >= cutoff); // relative-age posts are dated and windowed in Python (fb_time)
-    result.push(...fresh.map(p => ({ ...p, platform: target.platform, person: target.person })));
-    status.push({ person: target.person, platform: target.platform, account: target.account, state: outcome.state, display: outcome.display, posts: fresh.length });
+    const row = record(target, outcome);
+    result.push(...row.posts);
+    status.push(row.status);
     await delay(pace + Math.floor(Math.random() * 1500));
   }
   writeFileSync(outPath, JSON.stringify({ collected_at: new Date().toISOString(), status, posts: result }, null, 2), { mode: 0o600 });

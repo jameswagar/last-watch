@@ -16,6 +16,7 @@ import fb_context
 import fb_time
 import graph_store
 import last_watch as lw
+import settings
 
 ROOT = Path(__file__).resolve().parent
 NETWORKS = ('facebook', 'instagram', 'bluesky', 'linkedin', 'x', 'tiktok')
@@ -94,6 +95,7 @@ def summarize(target, posts, checked, fallback='not-readable'):
             'oldest_seen': min((p['at'] for p in posts), default=None), 'posts': len(posts)}
 
 
+NOTHING_READ = ('no-posts-in-window', 'no_readable_posts', 'not-readable', 'no-posts-returned')  # not a login wall or an error: those say so
 REPEAT_MIN = 20  # a shorter line twice in a row ("lol") is something people write
 
 
@@ -101,7 +103,8 @@ def read_checks(covered, posts, previous):
     """Plain-language warnings that one profile read may be wrong. A warning changes and drops nothing; it is shown
     on the dashboard and in the email until the next read of that profile.
 
-    `covered` is this read's coverage row, `posts` its posts, `previous` the profile's row from the last read (or None)."""
+    `covered` is this read's coverage row, `posts` its posts, `previous` the profile's row from the last read (or None).
+    An empty read marks `covered` with had_posts when any earlier read found posts, so the warning lasts until one does again."""
     warnings = []
     def repeats(text):
         lines = [x.strip() for x in text.split('\n')]
@@ -109,8 +112,10 @@ def read_checks(covered, posts, previous):
     n = sum(1 for p in posts if repeats(p['text']))
     if n:
         warnings.append(f"{n} post{'' if n == 1 else 's'} with a line repeated twice in a row")
-    if covered['status'] == 'no-posts-in-window' and not covered.get('oldest_seen') and (previous or {}).get('oldest_seen'):
-        warnings.append('no posts read, though the last read found some')
+    if not covered.get('oldest_seen') and ((previous or {}).get('oldest_seen') or (previous or {}).get('had_posts')):
+        covered['had_posts'] = True
+        if covered['status'] in NOTHING_READ:
+            warnings.append('no posts read, though an earlier read found some')
     return warnings
 
 
@@ -167,7 +172,8 @@ def main(argv=None):
     for arg in ('review', 'decisions', 'graph', 'beeper', 'out'):
         ap.add_argument('--'+arg, type=Path, required=True)
     ap.add_argument('--port', type=int, default=9333)
-    ap.add_argument('--per-network', type=int, choices=range(1,11), default=2)
+    limit = settings.FIELDS['per_network']
+    ap.add_argument('--per-network', type=int, choices=range(limit.lo, limit.hi + 1), default=limit.default, metavar='N')
     ap.add_argument('--network', action='append', choices=NETWORKS)
     ap.add_argument('--person', action='append', help='Prioritize these exact Watch names in this batch')
     ap.add_argument('--profile', type=Path, required=True)
@@ -188,6 +194,14 @@ def main(argv=None):
     posts = {(p['platform'],p['url']): p for p in old['posts']}
     now = datetime.now(timezone.utc)
     cutoff = window_cutoff(now, a.window_days)
+
+    def save():
+        report = [coverage.get((r['platform'],r['account']),r) if r['account'] else r for r in plan]
+        # A saved result is never used for a different person if the account mapping changes.
+        report = [{**p, 'name': r['name']} if p['id']==r['id'] else r for p,r in zip(report,plan)]
+        eligible = {(r['platform'], fb_key(r['account']) if r['platform']=='facebook' else r['account']) for r in report if r['account']}
+        lw.write_dashboard(a.out, json.dumps({'coverage':report,'posts':[p for p in posts.values() if (p['platform'],p['actor']) in eligible and lw.stamp(p['at']) >= cutoff]}, indent=2))
+
     with tempfile.TemporaryDirectory() as tmp:
         capture = Path(tmp) / 'result.json'
         request = Path(tmp) / 'targets.json'
@@ -203,7 +217,7 @@ def main(argv=None):
                         covered, collected = facebook_sample(target, lw.load(capture))
                     elif site in BROWSER_NETWORKS:
                         request.write_text(json.dumps([{'platform':site,'account':account,'person':target['name']}]))
-                        subprocess.run(['node',str(ROOT/'browser_collector.mjs'),'--attach',str(a.port),'--profile',str(a.profile),'--targets',str(request),'--out',str(capture),'--days',str(a.window_days),'--posts-per-profile','5','--pace-ms','0'],check=True,timeout=100,capture_output=True)
+                        subprocess.run(['node',str(ROOT/'browser_collector.mjs'),'--attach',str(a.port),'--profile',str(a.profile),'--targets',str(request),'--out',str(capture),'--posts-per-profile','5','--pace-ms','0'],check=True,timeout=100,capture_output=True)
                         covered, collected = browser_sample(target, lw.load(capture), cutoff)
                     else:
                         collected = [dict(p,platform=site,at=lw.iso(lw.stamp(p['at']))) for p in lw.bsky_posts(account, cutoff,5) if p['text'] and lw.stamp(p['at'])<=now]
@@ -216,12 +230,9 @@ def main(argv=None):
                 coverage[site,account] = covered
                 for p in collected:
                     posts[p['platform'],p['url']] = p
+                save()  # after every profile, so a run cut short keeps what it read
                 print(f"{site}: {covered['status']}, {len(collected)} posts, oldest {covered['oldest_seen'] or 'unknown'}",flush=True)
-    report = [coverage.get((r['platform'],r['account']),r) if r['account'] else r for r in plan]
-    # A saved result is never used for a different person if the account mapping changes.
-    report = [{**p, 'name': r['name']} if p['id']==r['id'] else r for p,r in zip(report,plan)]
-    eligible = {(r['platform'], fb_key(r['account']) if r['platform']=='facebook' else r['account']) for r in report if r['account']}
-    lw.write_dashboard(a.out, json.dumps({'coverage':report,'posts':[p for p in posts.values() if (p['platform'],p['actor']) in eligible and lw.stamp(p['at']) >= cutoff]}, indent=2))
+    save()
 
 
 if __name__ == '__main__':

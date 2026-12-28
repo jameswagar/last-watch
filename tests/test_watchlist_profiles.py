@@ -1,5 +1,8 @@
-import sqlite3, unittest
-from datetime import datetime, timezone
+import io, json, os, sqlite3, tempfile, unittest
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
 
 import test_zeitgeist  # exposes scripts on import path
 import watchlist
@@ -168,9 +171,59 @@ class ReadChecks(unittest.TestCase):
     def test_nothing_read_from_a_profile_that_had_posts_is_flagged(self):
         empty = self.covered([], 'no-posts-in-window')
         before = {**self.TARGET, 'status': 'sampled', 'oldest_seen': '2026-11-01T12:00:00+00:00'}
-        self.assertEqual(watchlist.read_checks(empty, [], before), ['no posts read, though the last read found some'])
+        self.assertEqual(watchlist.read_checks(empty, [], before), ['no posts read, though an earlier read found some'])
         self.assertEqual(watchlist.read_checks(empty, [], None), [])                                     # first read
         self.assertEqual(watchlist.read_checks(empty, [], {**before, 'oldest_seen': None}), [])          # never had any
         old_only = {**empty, 'oldest_seen': '2026-09-01T12:00:00+00:00'}                                  # read, just nothing recent
         self.assertEqual(watchlist.read_checks(old_only, [], before), [])
         self.assertEqual(watchlist.read_checks({**empty, 'status': 'login_required'}, [], before), [])     # already reported as a failure
+
+
+class ReadDepth(unittest.TestCase):
+    def test_a_profile_that_stays_empty_keeps_its_warning(self):
+        warning = ['no posts read, though an earlier read found some']
+        for status in ('no-posts-in-window', 'no_readable_posts', 'not-readable', 'no-posts-returned'):
+            first = {'status': status, 'oldest_seen': None}
+            self.assertEqual(watchlist.read_checks(first, [], {'oldest_seen': '2026-11-01T00:00:00+00:00'}), warning, status)
+            second = {'status': status, 'oldest_seen': None}
+            self.assertEqual(watchlist.read_checks(second, [], {**first, 'warnings': warning}), warning, status)
+
+    def test_a_failed_read_in_between_does_not_forget_the_earlier_posts(self):
+        failed = {'status': 'unavailable', 'oldest_seen': None}
+        self.assertEqual(watchlist.read_checks(failed, [], {'oldest_seen': '2026-11-01T00:00:00+00:00'}), [])  # reported as a failure already
+        self.assertEqual(len(watchlist.read_checks({'status': 'no_readable_posts', 'oldest_seen': None}, [], failed)), 1)
+
+
+class Limits(unittest.TestCase):
+    PLAN = [{'id': f'person {i}', 'name': f'Person {i}', 'platform': 'bluesky', 'account': f'did:{i}', 'status': 'not-checked'} for i in range(25)]
+
+    def run_main(self, d, plan, bsky, *extra):
+        os.chmod(d, 0o700)
+        (d / 'review').write_text('{"people": []}')
+        (d / 'decisions').write_text('{}')
+        with mock.patch.object(watchlist, 'targets', return_value=plan), \
+                mock.patch.object(watchlist, 'read_db', side_effect=lambda p: sqlite3.connect(':memory:')), \
+                mock.patch.object(watchlist.lw, 'bsky_posts', side_effect=bsky), redirect_stdout(io.StringIO()):
+            watchlist.main(['--review', str(d / 'review'), '--decisions', str(d / 'decisions'), '--graph', str(d / 'g'),
+                            '--beeper', str(d / 'b'), '--out', str(d / 'out.json'), '--profile', str(d), *extra])
+
+    def test_every_limit_settings_allows_is_accepted(self):
+        import settings
+        field = settings.FIELDS['per_network']
+        for limit in (field.lo, field.hi):
+            reads = []
+            with tempfile.TemporaryDirectory() as d:
+                self.run_main(Path(d), self.PLAN, lambda account, *_: reads.append(account) or [], '--per-network', str(limit))
+            self.assertEqual(len(reads), limit)
+
+    def test_profiles_already_read_survive_a_run_that_is_cut_short(self):
+        def bsky(account, *_):
+            if account == 'did:1':
+                raise KeyboardInterrupt
+            return [{'platform': 'bluesky', 'actor': account, 'at': (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(), 'text': 'Hello', 'url': 'https://bsky.app/profile/a/post/1'}]
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_main(Path(d), self.PLAN[:3], bsky)
+            saved = json.loads((Path(d) / 'out.json').read_text())
+        self.assertEqual([p['actor'] for p in saved['posts']], ['did:0'])
+        self.assertEqual([r['status'] for r in saved['coverage']], ['sampled', 'not-checked', 'not-checked'])
