@@ -334,6 +334,11 @@ def main(argv=None):
     print(f"published {out['people']} people; renamed {len(out['renamed'])}; backup {out['backup']}")
     for row in out['orphaned']:
         print('WARNING decision has no matching contact: ' + ' '.join(row))
+    try:  # people you message and are linked to a network but nobody watches: ask, never watch on your behalf
+        import watch_candidates
+        watch_candidates.main(['--data', str(a.data), '--new', *[x for n in a.self_name for x in ('--self-name', n)]])
+    except Exception as exc:
+        print(f'WARNING watch candidates could not be checked: {type(exc).__name__}: {exc}')
 
 
 if __name__ == '__main__':

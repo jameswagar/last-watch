@@ -20,6 +20,7 @@ import corrections
 import discovery
 import dismissals
 import snoozes
+import watch_candidates
 import reading_edition
 import relationship_extract as beeper
 import refresh_now
@@ -38,7 +39,7 @@ REFRESH_PATHS = (REFRESH, '/refresh')
 SNOOZE = PATH + '/snooze'
 SNOOZE_PATHS = (SNOOZE, '/snooze')
 ROOT = Path(__file__).resolve().parents[1]
-VIEWS = ('suggested','unconnected','pending','confirm','reject','names','settings','dismissed')
+VIEWS = ('suggested','watch','unconnected','pending','confirm','reject','names','settings','dismissed')
 
 
 DISMISS_SCROLL_SCRIPT = """(() => {
@@ -252,6 +253,27 @@ def suggestion_card(s, token, view):
             '<button name="decision" value="reject">Not them</button></div></form></article>')
 
 
+def watch_section(token, found, review):
+    """People you message and are linked to a network but are not watching: you decide, nothing is watched for you."""
+    if found is None:
+        return '<p>No people list yet. It appears after the first weekly relationship audit.</p>'
+    out = []
+    for c in found:
+        links = ' · '.join((f'<a href="{e(url)}" target="_blank" rel="noopener noreferrer">{e(network_name(p))} ↗</a>' if (url := discovery.profile_url(p, a)) else e(network_name(p)))
+                           for p, a in c['accounts'])
+        hidden = ''.join(f'<input type="hidden" name="{k}" value="{e(v)}">' for k, v in
+                         (('token', token), ('action', 'watch_decide'), ('contact', c['norm']), ('view', 'watch')))
+        note = ' · already suggested by the audit' if c['already_suggested'] else ''
+        split = f' · messages split across {c["records"]} records' if c['records'] > 1 else ''
+        out.append(f'<article id="watch-{e(c["id"])}"><h3>{e(c["name"])}</h3>'
+                   f'<p class="muted">{c["direct_months"]} months of messages both ways · last {e(c["last_contact"])}{split}{note}</p>'
+                   f'<p>{links}</p>'
+                   f'<form method="post" action="{PATH}">{hidden}<div><button name="decision" value="watch">Watch</button> '
+                   '<button name="decision" value="later">Not now</button> <button name="decision" value="skip">Never</button></div></form></article>')
+    return ('<p class="muted">Same-name records can be different people. Nothing is watched until you choose Watch. Not now and Never both remove the person from this list.</p>'
+            + (''.join(out) or '<p>No candidates.</p>'))
+
+
 def contact_context(person):
     day = person.get('first_contact')
     if not day:
@@ -312,7 +334,7 @@ def matching_filter(db, review, dismissed):
     return lambda norm: norm not in dismissed and (eligible is None or norm in eligible)
 
 
-def page(db, token='', section='pending', saved=False, active=frozenset(), people=None, settings_html='', warning='', look=('classic', '1'), review=None, snippets=None):
+def page(db, token='', section='pending', saved=False, active=frozenset(), people=None, settings_html='', warning='', look=('classic', '1'), review=None, snippets=None, candidates=None):
     """One Matching view, wearing `look` = (edition, text size) from reading_edition.prefs."""
     contacts = {}
     ambiguous = set()
@@ -337,6 +359,7 @@ def page(db, token='', section='pending', saved=False, active=frozenset(), peopl
     tabs = [('pending','Needs review'),('confirm','Confirmed'),('reject','Not a match')]
     tab = lambda k, label: f'<a href="{PATH}?view={k}"'+(' aria-current="page"' if k==section else '')+f'>{label}</a>'
     nav = (tab('suggested', f'Suggested accounts ({len(suggestions)})') + ' '
+           + tab('watch', f'Watch candidates ({len(candidates) if candidates is not None else 0})') + ' '
            + tab('unconnected', f'Not yet connected ({len(people) if people is not None else 0})') + ' '
            + ' '.join(tab(k, f'{label} ({sum(r[3]==k for r in records)})') for k,label in tabs))
     nav += ' ' + tab('dismissed', f'Dismissed people ({len(dismissed)})')
@@ -369,6 +392,8 @@ def page(db, token='', section='pending', saved=False, active=frozenset(), peopl
         content = names_section(db, token, fixes)
     elif section == 'suggested':
         content = suggestions_section(db, token, suggestions, contacts)
+    elif section == 'watch':
+        content = watch_section(token, candidates, review)
     elif section == 'unconnected':
         content = not_connected_section(token, people, suggestions, contacts)
     elif section == 'dismissed':
@@ -609,8 +634,10 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
                 review = matching_review(data, exclusions)
                 people = unconnected_people(db, data, names, review)
                 snippets = recent_post_snippets(history) if section == 'pending' else None
+                decided = json.loads(decisions_path.read_text()) if decisions_path.is_file() else {}
+                found = watch_candidates.candidates(db, review, decided, names) if review is not None else None
                 html = page(db, token, section, saved, active_accounts(history), people, settings_html or '',
-                            warning, (edition, size), review, snippets)
+                            warning, (edition, size), review, snippets, found)
                 self.respond(status, html, cookies=cookies, dismiss_scroll=section == 'unconnected')
 
         def recent(self):
@@ -685,7 +712,12 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
                 if size > 4096 or len(data) > 10:
                     raise ValueError()
                 data = {k: v for k, v in data.items() if v != ['']}  # other forms never relied on blank fields
-                if action in ('dismiss_person', 'restore_person'):
+                if action == 'watch_decide':
+                    person_norm = data['contact'][0]
+                    decision = data['decision'][0]
+                    if person_norm != g.norm(person_norm) or len(person_norm) > 240 or decision not in watch_candidates.DECIDED:
+                        raise ValueError()
+                elif action in ('dismiss_person', 'restore_person'):
                     person_norm = data['contact'][0]
                     if person_norm != g.norm(person_norm) or len(person_norm) > 240:
                         raise ValueError()
@@ -703,7 +735,9 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
                 return self.respond(409,'A refresh is in progress. Wait for it to finish, then return and retry.')
             try:
                 with closing(g.connect(graph)) as db:
-                    if action in ('dismiss_person', 'restore_person'):
+                    if action == 'watch_decide':
+                        watch_candidates.apply(db, decisions_path, matching_review(graph.parent, self.matching_settings()[1]), [person_norm], decision)
+                    elif action in ('dismiss_person', 'restore_person'):
                         save_person_dismissal(db, action, person_norm, read_review(graph.parent))
                     elif action == 'correct':
                         corrections.apply(db,data['wrong'][0],data['right'][0],corrections.review_path(graph))
@@ -728,7 +762,7 @@ def handler(graph, lock, owner, origin, self_names=frozenset(), refresh_command=
             finally:
                 drop_lock(lock)
             section = data.get('view',['pending'])[0]
-            section = section if section in ('suggested', 'unconnected', 'confirm', 'reject', 'dismissed') else 'pending'
+            section = section if section in ('suggested', 'watch', 'unconnected', 'confirm', 'reject', 'dismissed') else 'pending'
             target = data.get('return_to', [''])[0]
             fragment = '#' + quote(target, safe='') if section == 'unconnected' and action == 'dismiss_person' and target.startswith('person-') else ''
             self.respond(303, location=f'{PATH}?saved=1&view={section}{fragment}')

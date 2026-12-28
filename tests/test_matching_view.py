@@ -281,6 +281,44 @@ class Discovery(unittest.TestCase):
                 self.assertIn('name="return_to" value="person-r2"', after)  # last card falls back to previous
             self.run_server(tmp, go)
 
+    def watch_seed(self, tmp):
+        graph = seeded(tmp)
+        review = Path(tmp) / 'Review/relationship-review.json'
+        doc = json.loads(review.read_text())
+        for person in doc['people']:
+            person['direct_months'] = 6
+            person['last_contact'] = datetime.now(timezone.utc).date().isoformat()
+        review.write_text(json.dumps(doc))
+        with closing(g.connect(graph)) as db:
+            db.execute("INSERT INTO connection VALUES ('instagram','following','janedoe_ig','Jane Doe','jane doe','2026-12-01')")
+            g.crossref(db)
+        return graph
+
+    def test_watch_candidates_tab_decides_only_when_you_choose(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.watch_seed(tmp)
+            decisions = Path(tmp) / 'Pilot/watch-decisions.json'
+
+            def go(call, auth, origin):
+                _, html = call('GET', '/matching?view=watch', auth)
+                self.assertIn('Watch candidates (1)', html)
+                self.assertIn('Jane Doe', html)
+                self.assertNotIn('Sam Lee', html)  # no linked network
+                self.assertIn('https://www.instagram.com/janedoe_ig', html)
+                self.assertFalse(decisions.exists())  # showing the list watches nobody
+                token = re.search('name="token" value="([^"]+)"', html)[1]
+                headers = {**auth, 'Content-Type': 'application/x-www-form-urlencoded', 'Origin': origin}
+                bad = urlencode(dict(token=token, action='watch_decide', contact='nobody here', decision='watch', view='watch'))
+                self.assertEqual(call('POST', '/matching', headers, bad)[0], 409)
+                self.assertEqual(call('POST', '/matching', headers, urlencode(dict(token=token, action='watch_decide', contact='jane doe', decision='bogus', view='watch')))[0], 400)
+                self.assertFalse(decisions.exists())
+                ok = urlencode(dict(token=token, action='watch_decide', contact='jane doe', decision='watch', view='watch'))
+                status, location = call('POST', '/matching', headers, ok, location=True)
+                self.assertEqual((status, location), (303, '/matching?saved=1&view=watch'))
+                self.assertEqual(json.loads(decisions.read_text()), {'r1': 'watch'})
+                self.assertIn('Watch candidates (0)', call('GET', '/matching?view=watch', auth)[1])
+            self.run_server(tmp, go)
+
     def test_dismiss_person_hides_all_suggestions_and_can_be_undone(self):
         with tempfile.TemporaryDirectory() as tmp:
             seeded(tmp)
