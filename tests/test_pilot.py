@@ -19,6 +19,21 @@ NOW = '2026-12-14T12:00:00Z'
 
 
 class LiveJudgment(unittest.TestCase):
+    def test_declined_post_uses_rules_and_keeps_live_scoring_enabled(self):
+        from unittest.mock import patch
+
+        post = dict(platform='bluesky', person='ada', url='https://bsky.app/post/1', at=NOW, text='Hello')
+        stats = dict(cached=0, live=0, pending=0, error=None)
+        now = pilot.lw.stamp(NOW)
+        declined = dict(cached=False, declined=True, label='unjudged', tier='unjudged')
+        scored = dict(cached=False, label='work', tier='surface')
+        with closing(sqlite3.connect(':memory:')) as db, patch.object(
+                pilot.judge, 'judge', side_effect=[declined, scored]) as scorer:
+            self.assertEqual(pilot.classify(post, now, db, stats), pilot.classify(post, now, None))
+            self.assertEqual(pilot.classify(post, now, db, stats), ('work', 'surface'))
+            self.assertTrue(scorer.call_args.kwargs['allow_live'])
+        self.assertEqual((stats['declined'], stats['pending'], stats['error']), (1, 0, None))
+
     def test_new_and_changed_text_get_judged_once_and_hub_never_does(self):
         from unittest.mock import patch
         db = sqlite3.connect(':memory:')

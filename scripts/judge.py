@@ -83,6 +83,10 @@ def call_model(state, key, endpoint=ENDPOINT, timeout=30):
     return out
 
 
+class AppleDeclined(Exception):
+    """Apple Intelligence declined to score this specific post."""
+
+
 def call_apple_model(state):
     if sys.platform != 'darwin':
         raise RuntimeError('Apple Intelligence requires macOS')
@@ -91,6 +95,8 @@ def call_apple_model(state):
         input=json.dumps({'state': state, 'questions': QUESTIONS}),
         capture_output=True, text=True, timeout=60,
     )
+    if result.returncode == 3:
+        raise AppleDeclined()
     if result.returncode:
         detail = (result.stderr or '').strip().partition('\n')[0][:80]  # why, so a failed run can be diagnosed afterward
         raise RuntimeError('Apple Intelligence unavailable or unsuccessful' + (f': {detail}' if detail else ''))
@@ -145,6 +151,8 @@ def judge(db, text, relation='author', key=None, endpoint=ENDPOINT, thresholds=N
                     _jev_out_of_quota = True
                 try:
                     answers = apple_with_retry(state)
+                except AppleDeclined:
+                    return {'label': 'unjudged', 'tier': 'unjudged', 'answers': {}, 'cached': False, 'declined': True}
                 except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, TypeError) as fallback:
                     return {'label': 'unjudged', 'tier': 'unjudged', 'answers': {}, 'cached': False,
                             'error': f'{type(exc).__name__}: {exc}; Apple Intelligence: {type(fallback).__name__}'[:200]}

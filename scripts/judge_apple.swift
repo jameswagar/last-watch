@@ -29,6 +29,9 @@ do {
         options: GenerationOptions(sampling: .greedy)
     )
     FileHandle.standardOutput.write(try JSONEncoder().encode(result.content.value([String].self)))
+} catch LanguageModelError.guardrailViolation, LanguageModelError.refusal,
+        LanguageModelSession.GenerationError.guardrailViolation, LanguageModelSession.GenerationError.refusal {
+    exit(3)
 } catch {
     FileHandle.standardError.write(Data("Apple Intelligence scoring unavailable or unsuccessful.\n".utf8))
     exit(1)

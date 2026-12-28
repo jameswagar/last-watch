@@ -309,6 +309,8 @@ def report_judgment(stats):
     summary = f"Jev: {stats['live']} new, {stats['cached']} reused, {stats['pending']} pending"
     if stats['error']:
         summary += f": {stats['error']}"
+    if stats.get('declined'):
+        summary += f"; {stats['declined']} scored by rules after Apple Intelligence declined"
     print(summary, file=sys.stderr)
 
 
@@ -319,7 +321,10 @@ def classify(post, now, cache, stats=None):
             if stats is not None:
                 stats['cached'] += 1
             return judged['label'], judged['tier']
-        if stats is not None:
+        if judged.get('declined'):
+            if stats is not None:
+                stats['declined'] = stats.get('declined', 0) + 1
+        elif stats is not None:
             if judged.get('error'):
                 stats['error'] = summarize_error(judged['error'])
             elif judged['tier'] != 'unjudged':

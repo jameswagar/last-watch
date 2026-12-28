@@ -130,5 +130,20 @@ class Service(unittest.TestCase):
         self.assertIn('someone else who mentions', judge.state_for('hi', 'tagged'))
 
 
+class DeclinedPost(unittest.TestCase):
+    def test_decline_does_not_retry_or_return_a_service_error(self):
+        from unittest.mock import patch
+        import urllib.error
+
+        with sqlite3.connect(':memory:') as db, patch.object(judge, '_jev_out_of_quota', False), patch.object(
+                judge, 'call_model', side_effect=urllib.error.HTTPError('https://example.invalid', 429, 'quota', None, None)
+        ), patch.object(judge, 'call_apple_model', side_effect=judge.AppleDeclined) as apple:
+            result = judge.judge(db, 'Fixture', key='fixture')
+            self.assertTrue(result['declined'])
+            self.assertNotIn('error', result)
+            self.assertEqual(db.execute('SELECT count(*) FROM judgment').fetchone(), (0,))
+            apple.assert_called_once()
+
+
 if __name__ == '__main__':
     unittest.main()
