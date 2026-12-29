@@ -1047,3 +1047,17 @@ class NotConnected(unittest.TestCase):
                     pilot.main(argv)
             self.assertEqual(self.run_pilot(p)['newly_flagged'], ['Jane Doe', 'Sam Lee'])
             self.assertEqual(self.run_pilot(p)['newly_flagged'], [])
+
+
+class FacebookInvitations(unittest.TestCase):
+    def test_invitation_details_and_rsvp_link(self):
+        html = pilot.facebook_invitations_section([
+            {'id': '123', 'title': 'Art & Music', 'starts': 'Friday at 7 PM', 'inviter': 'Ada invited you'},
+        ], True)
+        self.assertIn('Art &amp; Music', html)
+        self.assertIn('Friday at 7 PM · Ada invited you', html)
+        self.assertIn('href="https://www.facebook.com/events/123/"', html)
+
+    def test_failed_read_is_distinct_from_empty_list(self):
+        self.assertIn('Could not read', pilot.facebook_invitations_section([], False))
+        self.assertIn('No invitations found', pilot.facebook_invitations_section([], True))

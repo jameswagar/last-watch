@@ -417,6 +417,23 @@ def flag_contacts(graph, db, state, review, decisions, self_names, now, zone, ne
              for p in shown], [p['name'] for p in shown if p['id'] not in seen], commit)
 
 
+def facebook_invitations_section(invitations, available):
+    heading = '<h2>Facebook invitations</h2>'
+    if available is None:
+        return ''
+    if not available:
+        return heading + '<p>Could not read Facebook invitations on this refresh.</p>'
+    rows = []
+    for event in invitations:
+        if not re.fullmatch(r'[0-9]+', event['id']):
+            continue
+        details = ' · '.join(escape(event[key]) for key in ('starts', 'inviter') if event.get(key))
+        rows.append(f'<li><strong>{escape(event["title"])}</strong>'
+                    + (f' · {details}' if details else '')
+                    + f' · <a href="https://www.facebook.com/events/{event["id"]}/">RSVP on Facebook</a></li>')
+    return heading + ('<ul>' + ''.join(rows) + '</ul>' if rows else '<p>No invitations found.</p>')
+
+
 def not_connected_section(people):
     def line(p):
         links = ' · '.join(f'<a href="{escape(s["url"], quote=True)}" target="_blank" rel="noopener noreferrer">{escape(network_name(s["platform"]))}: {escape(s["handle"])}</a>'
@@ -531,7 +548,7 @@ def dashboard(result, matched_people, fresh_history, display_zone=DEFAULT_DISPLA
 <title>Last Watch</title><style>:root{{color-scheme:light dark}}body{{font:1rem system-ui;max-width:50rem;margin:2rem auto;padding:0 1rem;line-height:1.5}}[data-person-posts]{{border:1px solid GrayText;border-radius:.65rem;margin:1rem 0;padding:.75rem 1rem}}[data-person-posts] header{{position:sticky;top:0;z-index:2;background:Canvas;color:CanvasText;padding-block:.4rem;border-block-end:1px solid GrayText}}[data-person-posts] header h3{{margin:0}}article[data-folded]{{display:none}}[data-fold-network]::before,[data-fold-all]::before{{content:"▾ "}}[data-fold-network][aria-expanded=false]::before,[data-fold-all][aria-expanded=false]::before{{content:"▸ "}}[data-fold-network],[data-fold-all]{{margin:.15rem;border-radius:1rem;padding:.2rem .6rem}}[data-person-posts] header p{{margin:.35rem 0 .75rem}}article{{border-block-start:1px solid GrayText;padding-block:.5rem}}li{{margin:.4rem 0}}h2{{margin-top:1.6rem}}[data-network-filter]{{margin:.2rem;border-radius:1rem;padding:.3rem .65rem}}[data-network-filter][aria-pressed=true]{{font-weight:bold;outline:1px solid currentColor}}</style></head>
 <body><main><h1>Last Watch</h1><nav aria-label="Last Watch"><a href="/matching">Matching</a></nav><p>Matched contacts: <strong>{matched_people}</strong> · Latest run: {escape(result['generated_at'])}{outreach_queue.REFRESH_NOW}</p>
 <p><label><input id="show-handled" type="checkbox"> Show handled and snoozed</label> · <label><input id="show-dismissed" type="checkbox"> Dismissed (<span id="dismissed-count">{sum(1 for p in ordered if (p['platform'], p['url']) in dismissed)}</span>)</label> · <label><input id="show-snoozed" type="checkbox"> Snoozed (<span id="snoozed-count">{sum(1 for person in groups if person in snoozed)}</span>)</label> · <label><input id="show-suggestions" type="checkbox"> Show suggested replies</label> · {outreach_queue.TAG_TOGGLE} <small>Handled and 24-hour snoozes are saved in this browser only; snoozed people are hidden on every device until the snooze ends. Dismiss holds on every device for {result.get('dismiss_days', dismissals.DEFAULT_DAYS)} days.</small> <span id="queue-notice" role="status"></span></p>
-{not_connected_section(result.get('not_connected', []))}{watch_prompt.section(result.get('watch_candidates', []), result.get('watch_posts', {}), display_zone, result.get('not_now_days', watch_candidates.LATER_DAYS))}<h2>Posts</h2><p>{len(ordered)} collected posts, grouped by person. People are ordered by their newest collected post. Post dates: {escape(display_zone)}. Coverage varies by network.</p><p>{escape(recent_status)}</p>
+{facebook_invitations_section(result.get('facebook_invitations', []), result.get('facebook_invitations_available'))}{not_connected_section(result.get('not_connected', []))}{watch_prompt.section(result.get('watch_candidates', []), result.get('watch_posts', {}), display_zone, result.get('not_now_days', watch_candidates.LATER_DAYS))}<h2>Posts</h2><p>{len(ordered)} collected posts, grouped by person. People are ordered by their newest collected post. Post dates: {escape(display_zone)}. Coverage varies by network.</p><p>{escape(recent_status)}</p>
 <div role="group" aria-label="Filter by network">{filters}</div><p><label><input id="highlights-only" type="checkbox"> Highlights only</label></p>
 <p id="no-visible-posts" hidden>No posts match these filters.</p>{''.join(blocks)}{trends_html}
 {checks_html}<h2>Source coverage</h2><ul>{''.join(coverage)}</ul>{watch_html}
@@ -603,6 +620,14 @@ def main(argv=None):
             facebook = facebook_capture(args)
         except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
             facebook = exc
+    invitations = None
+    if args.facebook_port and args.dashboard:
+        try:
+            run = subprocess.run(['node', str(Path(__file__).with_name('facebook_invites.mjs')), str(args.facebook_port)],
+                                 capture_output=True, check=True, text=True, timeout=45)
+            invitations = json.loads(run.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f'Facebook invitations unavailable: {type(exc).__name__}', file=sys.stderr)
     feed = lw.load(args.instagram_following) if args.instagram_following else None
     if args.instagram_port:
         scripts = Path(__file__).resolve().parent
@@ -720,6 +745,9 @@ def main(argv=None):
     else:
         result['trending_status'] = ('Not enough fresh coverage to assess trending news.' if trend_result.get('warming_up')
                                      else 'No trending news found in the sources checked.')
+    if args.facebook_port and args.dashboard:
+        result['facebook_invitations_available'] = invitations is not None
+        result['facebook_invitations'] = invitations or []
     result['coverage'] = coverage
     result['not_connected'], result['newly_flagged'], commit_flags = flags
     result['profiles'] = direct['coverage']
