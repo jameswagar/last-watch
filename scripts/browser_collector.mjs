@@ -176,11 +176,11 @@ try {
         return {posts, attempts};
       })()`;
       const expand = `(${LINKEDIN_POST}).expandMore(document)`;
-      const seen = new Map(); let idle = 0, budget = 8;
+      const seen = new Map(); let idle = 0, budget = 20;
       for (let i = 0; i < Number(args['li-scrolls'] ?? 6) && idle < 2; i++) {
         const before = seen.size;
         if (await evalJS(expand)) await delay(900); // press "… more" so posts and shared posts are read in full
-        const batch = await evalJS(harvest([...seen.keys()], budget));
+        const batch = await evalJS(harvest([...seen.keys()], budget), true);
         budget -= batch.attempts;
         for (const p of batch.posts) seen.set(p.text.slice(0, 200), p);
         idle = seen.size === before ? idle + 1 : 0;
@@ -201,7 +201,7 @@ try {
       if (gate) return { state: gate };
       await until(() => evalJS(`!!document.querySelector('article[data-testid="tweet"]')`), 15000).catch(() => {});
       const harvest = `(() => { const lib = ${X_POST}; return Array.from(document.querySelectorAll('article[data-testid="tweet"]')).map(a => lib.extract(a)).filter(Boolean); })()`;
-      const seen = new Map(); let idle = 0, budget = 8;
+      const seen = new Map(); let idle = 0, budget = 20;
       for (let i = 0; i < Number(args['x-scrolls'] ?? 6) && idle < 2; i++) {
         const before = seen.size;
         for (const p of await evalJS(harvest)) if (!seen.has(p.url)) seen.set(p.url, p);
@@ -231,7 +231,7 @@ try {
         }
         return out;
       })()`;
-      const seen = new Map(); let idle = 0, budget = 8;
+      const seen = new Map(); let idle = 0, budget = 20;
       await delay(2500);
       for (let i = 0; i < Number(args['fb-scrolls'] ?? 10) && (i < 4 || idle < 3); i++) {
         const before = seen.size;
