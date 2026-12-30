@@ -28,7 +28,7 @@ import settings
 import settings_view
 import graph_store as g
 from watchlist import account_key
-from network_names import network_name
+from network_names import network_name, network_mark
 from refresh import take_lock, drop_lock
 
 PATH = '/matching'
@@ -246,7 +246,7 @@ def suggestion_card(s, token, view):
                      (('token',token),('action','suggest'),('platform',s['platform']),('account',s['account']),
                       ('contact',s['contact_norm']),('view',view)))
     bio = profile_snippet(s['bio'], 'Profile bio')
-    return (f'<article><small>{e(network_status(s["platform"], s.get("relations")))} · {link}</small>'
+    return (f'<article><small><span role="img" aria-label="{e(network_status(s['platform'], s.get('relations')))}" title="{e(network_status(s['platform'], s.get('relations')))}">{network_mark(s['platform'])}</span> · {link}</small>'
             f'<dl><div><dt>Profile name</dt><dd>{e(s["display_name"] or s["handle"])}</dd></div></dl>{bio}'
             f'<p class="muted">{e(s["evidence"])}</p>'
             f'<form method="post" action="{PATH}">{hidden}<div><button name="decision" value="confirm">Confirm and watch</button> '
@@ -282,6 +282,8 @@ def contact_context(person):
     if source == 'Beeper':
         return f'<p class="muted">First recorded contact {e(day)} · Messaging service unavailable</p>'
     via = f' via {e(source)}' if source else ' · Source unavailable'
+    if source == 'Facebook Messenger':
+        via += ' ' + network_mark(source)
     if source == 'Email':
         accounts = person.get('first_contact_mailboxes') or []
         via += ' · ' + (e(', '.join(accounts)) if accounts else 'Mailbox unavailable')
@@ -407,7 +409,7 @@ def page(db, token='', section='pending', saved=False, active=frozenset(), peopl
     html_class, body_class = reading_edition.classes(*look)
     return f'''<!doctype html><html lang="en" class="{html_class}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Matching · Last Watch</title><style>{reading_edition.STYLE}
-:root{{color-scheme:light dark}}body{{font:1rem system-ui;max-width:54rem;margin:2rem auto;padding:0 1rem;line-height:1.55}}a{{color:LinkText}}nav{{display:flex;flex-wrap:wrap;gap:.8rem}}[aria-current]{{font-weight:bold}}article{{border:1px solid GrayText;border-radius:.55rem;margin:1rem 0;padding:1rem}}dl{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.8rem}}dt,small,.muted{{color:GrayText}}dd{{margin:0;font-size:1.15rem;font-weight:600}}form div{{margin-top:.55rem}}input,button{{font:inherit;padding:.35rem .65rem;margin:.15rem}}input{{max-width:90%}}{settings_view.STYLE}.paper-edition main>article:nth-of-type(n),.paper-edition fieldset{{padding:1rem;border:1px solid var(--rule);border-radius:2px;max-width:none}}.paper-edition small,.paper-edition dt,.paper-edition .muted,.paper-edition label,.paper-edition legend,.paper-edition table,.paper-edition form{{font-family:system-ui}}.paper-edition input:not([type=checkbox]):not([type=radio]),.paper-edition textarea,.paper-edition select{{background:transparent;color:var(--ink);border:1px solid var(--rule);border-radius:2px}}.paper-edition td,.paper-edition th{{border-color:var(--rule)}}
+:root{{color-scheme:light dark}}body{{font:1rem system-ui;max-width:54rem;margin:2rem auto;padding:0 1rem;line-height:1.55}}a{{color:LinkText}}nav{{display:flex;flex-wrap:wrap;gap:.8rem}}[aria-current]{{font-weight:bold}}article{{border:1px solid GrayText;border-radius:.55rem;margin:1rem 0;padding:1rem}}dl{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.8rem}}dt,small,.muted{{color:GrayText}}dd{{margin:0;font-size:1.15rem;font-weight:600}}form div{{margin-top:.55rem}}input,button{{font:inherit;padding:.35rem .65rem;margin:.15rem}}input{{max-width:90%}}{settings_view.STYLE}.paper-edition main article:nth-of-type(n),.paper-edition fieldset{{padding:1rem;border:1px solid var(--rule);border-radius:2px;max-width:none}}.paper-edition small,.paper-edition dt,.paper-edition .muted,.paper-edition label,.paper-edition legend,.paper-edition table,.paper-edition form{{font-family:system-ui}}.paper-edition input:not([type=checkbox]):not([type=radio]),.paper-edition textarea,.paper-edition select{{background:transparent;color:var(--ink);border:1px solid var(--rule);border-radius:2px}}.paper-edition td,.paper-edition th{{border-color:var(--rule)}}
 </style><body class="{body_class}"><main>{reading_edition.nav(*look, keep=f'view={section}')}<p><a href="/">← Last Watch feed</a></p><h1>Matching</h1><p>Review suggested accounts, spelling matches and names here. Confirming a suggested account also adds the person to Watch.</p>
 <nav aria-label="Matching status">{nav}</nav>{notice}{content}</main>{scroll_script}</body></html>'''
 

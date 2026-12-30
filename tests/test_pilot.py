@@ -547,14 +547,19 @@ class Pilot(unittest.TestCase):
             return dict(person='ada', name='Ada Example', platform=platform, at=f'2026-12-{day:02d}T12:00:00Z',
                         text=f'Post {platform} {day}', url=f'https://example.com/{platform}/{day}')
         result = dict(generated_at=NOW, items=[], catch_up=[], coverage={}, trending_status='No news.',
-                      collected_posts=[post('linkedin', 10), post('linkedin', 9), post('facebook', 8)])
+                      collected_posts=[post('linkedin', 10), post('linkedin', 9), post('facebook', 8)],
+                      person_profiles=pilot.person_profiles({('linkedin', 'ada'): ('ada', 'Ada Example'),
+                                                           ('facebook', 'id:42'): ('ada', 'Ada Example')}))
         html = pilot.dashboard(result, 1, [])
         block = html.split('<section data-person-posts ')[1].split('</section>')[0]
         header = block.split('</header>')[0]
         self.assertEqual(block.count('<header'), 1)
+        self.assertIn('href="https://www.linkedin.com/in/ada/" aria-label="LinkedIn profile"', header)
+        self.assertIn('href="https://www.facebook.com/profile.php?id=42"', header)
+        self.assertLess(header.index('aria-label="Profiles"'), header.index('data-fold-all'))
         self.assertIn('data-fold-all', header)
-        self.assertRegex(header, r'data-fold-network="linkedin"[^>]*aria-expanded="true"[^>]*>[^<]*LinkedIn[^<]*2')
-        self.assertRegex(header, r'data-fold-network="facebook"[^>]*aria-expanded="true"[^>]*>[^<]*Facebook[^<]*1')
+        self.assertRegex(header, r'data-fold-network="linkedin"[^>]*aria-label="LinkedIn · 2 posts"[^>]*>[\s\S]*?<svg')
+        self.assertRegex(header, r'data-fold-network="facebook"[^>]*aria-label="Facebook · 1 post"[^>]*>[\s\S]*?<svg')
         self.assertIn('position:sticky', html)
 
     def test_collapse_all_comes_first_in_the_fold_bar_so_it_stays_put(self):

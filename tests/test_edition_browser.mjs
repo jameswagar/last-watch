@@ -54,6 +54,14 @@ await withDashboard(async ({origin}) => {
       current: document.querySelector('.edition-nav [aria-current=page]').dataset.edition, heading: document.querySelector('h1').textContent})`);
     await open(ev, origin + '/matching?view=names');
     assert.deepEqual(await matching(), {paper: true, cls: 'text-3', current: 'paper', heading: 'Matching'});
+    const nestedCard = await ev(`(() => {
+      const section = document.createElement('section');
+      section.innerHTML = '<article>Suggested profile</article>';
+      document.querySelector('main').append(section);
+      const style = getComputedStyle(section.firstElementChild);
+      return {border: style.borderTopWidth, padded: parseFloat(style.paddingLeft) > 0};
+    })()`);
+    assert.deepEqual(nestedCard, {border: '1px', padded: true});
     await ev(`window.old = true; document.querySelector('[data-edition=classic]').click()`);
     await waitFor(ev, `!window.old && document.readyState === 'complete'`);
     assert.deepEqual(await matching(), {paper: false, cls: 'text-3', current: 'classic', heading: 'Matching'});

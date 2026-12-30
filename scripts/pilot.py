@@ -26,7 +26,7 @@ import public_sources
 import sys
 import judge
 import last_watch as lw
-from network_names import network_name
+from network_names import network_name, network_mark
 import outreach_queue
 import post_context
 import photo_captions
@@ -447,6 +447,20 @@ def not_connected_section(people):
             + ''.join(map(line, people)) + '</ul></section>') if people else ''
 
 
+def person_profiles(people):
+    profiles = {}
+    for (platform, account), (person, _) in people.items():
+        if platform == 'facebook':
+            if re.fullmatch(r'id:[0-9]+', account):
+                account = 'https://www.facebook.com/profile.php?id=' + account[3:]
+            elif re.fullmatch(r'/[a-zA-Z0-9.]+', account):
+                account = 'https://www.facebook.com' + account
+        url = discovery.profile_url(platform, account)
+        if url:
+            profiles.setdefault(person, set()).add((platform, url))
+    return {person: sorted(links) for person, links in profiles.items()}
+
+
 def dashboard(result, matched_people, fresh_history, display_zone=DEFAULT_DISPLAY_ZONE):
     zone = ZoneInfo(display_zone)
     now = lw.stamp(result['generated_at'])
@@ -508,19 +522,25 @@ def dashboard(result, matched_people, fresh_history, display_zone=DEFAULT_DISPLA
         named = sorted({network_name(row['platform']) for row in rows if row.get('name_match')})
         name_note = (f'<p data-name-only>Matched by name only on {escape(", ".join(named))} · <a href="/matching">review in Matching</a></p>'
                      if named else '')
-        folds = ' '.join(f'<button type="button" data-fold-network="{escape(net, quote=True)}" aria-expanded="true">{escape(network_name(net))} · {n}</button>'
+        folds = ' '.join(f'<button type="button" data-fold-network="{escape(net, quote=True)}" aria-expanded="true" aria-label="{escape(network_name(net), quote=True)} · {n} {"post" if n == 1 else "posts"}" title="{escape(network_name(net), quote=True)}">{network_mark(net)} · {n}</button>'
                          for net, n in counts.items())
         until = f' data-snoozed-until="{escape(snoozed[person], quote=True)}"' if person in snoozed else ''
         name = rows[0]['name']
         display_name = name.title() if name.islower() else name
+        profiles = ' · '.join(
+            f'<a href="{escape(url, quote=True)}" aria-label="{escape(network_name(net), quote=True)} profile" '
+            f'title="{escape(network_name(net), quote=True)} profile" target="_blank" rel="noopener noreferrer">{network_mark(net)}</a>'
+            for net, url in result.get('person_profiles', {}).get(person, [])
+        )
+        profile_bar = f'<p data-profile-links aria-label="Profiles">{profiles}</p>' if profiles else ''
         blocks.append(f'<section data-person-posts data-person="{escape(person, quote=True)}" data-person-name="{escape(display_name, quote=True)}"{until}>'
-                      f'<header><h3>{escape(display_name)}</h3>'
+                      f'<header><h3>{escape(display_name)}</h3>{profile_bar}'
                       f'<p data-fold-bar><button type="button" data-fold-all aria-expanded="true">Collapse all</button> {folds}</p>'
                       f'{outreach_queue.PERSON_CONTROLS}'
                       f'{name_note}{outreach_queue.contact_links(routes.get(person))}</header>'
                       f'{"".join(map(card, rows, overflow))}{more}</section>')
     filters = '<button type="button" data-network-filter="" aria-pressed="true">All networks</button> '
-    filters += ' '.join(f'<button type="button" data-network-filter="{escape(p, quote=True)}" aria-pressed="false">{escape(network_name(p))}</button>'
+    filters += ' '.join(f'<button type="button" data-network-filter="{escape(p, quote=True)}" aria-pressed="false" aria-label="{escape(network_name(p), quote=True)}" title="{escape(network_name(p), quote=True)}">{network_mark(p)}</button>'
                         for p in DISPLAY_SOURCES if any(row['platform'] == p for row in ordered))
     recent_status = '' if result['items'] else ('No qualifying life updates in the latest samples.' if fresh_history else 'No fresh contact posts available to evaluate.')
     trends = []
@@ -545,7 +565,7 @@ def dashboard(result, matched_people, fresh_history, display_zone=DEFAULT_DISPLA
                   + ''.join(profiles) + '</ul></details>') if profiles else ''
     return clean_links.decorate(reading_edition.decorate(f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{outreach_queue.script_hash()}'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>Last Watch</title><style>:root{{color-scheme:light dark}}body{{font:1rem system-ui;max-width:50rem;margin:2rem auto;padding:0 1rem;line-height:1.5}}[data-person-posts]{{border:1px solid GrayText;border-radius:.65rem;margin:1rem 0;padding:.75rem 1rem}}[data-person-posts] header{{position:sticky;top:0;z-index:2;background:Canvas;color:CanvasText;padding-block:.4rem;border-block-end:1px solid GrayText}}[data-person-posts] header h3{{margin:0}}article[data-folded]{{display:none}}[data-fold-network]::before,[data-fold-all]::before{{content:"▾ "}}[data-fold-network][aria-expanded=false]::before,[data-fold-all][aria-expanded=false]::before{{content:"▸ "}}[data-fold-network],[data-fold-all]{{margin:.15rem;border-radius:1rem;padding:.2rem .6rem}}[data-person-posts] header p{{margin:.35rem 0 .75rem}}article{{border-block-start:1px solid GrayText;padding-block:.5rem}}li{{margin:.4rem 0}}h2{{margin-top:1.6rem}}[data-network-filter]{{margin:.2rem;border-radius:1rem;padding:.3rem .65rem}}[data-network-filter][aria-pressed=true]{{font-weight:bold;outline:1px solid currentColor}}</style></head>
+<title>Last Watch</title><style>:root{{color-scheme:light dark}}body{{font:1rem system-ui;max-width:50rem;margin:2rem auto;padding:0 1rem;line-height:1.5}}[data-person-posts]{{border:1px solid GrayText;border-radius:.65rem;margin:1rem 0;padding:.75rem 1rem}}[data-person-posts] header{{position:sticky;top:0;z-index:2;background:Canvas;color:CanvasText;padding-block:.4rem;border-block-end:1px solid GrayText}}[data-person-posts] header h3{{margin:0}}article[data-folded]{{display:none}}[data-fold-network]::before,[data-fold-all]::before{{content:"▾ "}}[data-fold-network][aria-expanded=false]::before,[data-fold-all][aria-expanded=false]::before{{content:"▸ "}}[data-fold-network],[data-fold-all]{{margin:.15rem;border-radius:1rem;padding:.2rem .6rem}}[data-person-posts] header p{{margin:.35rem 0 .75rem}}[data-profile-links] a{{display:inline-flex;align-items:center;justify-content:center;min-width:2rem;min-height:2rem}}article{{border-block-start:1px solid GrayText;padding-block:.5rem}}li{{margin:.4rem 0}}h2{{margin-top:1.6rem}}[data-network-filter]{{margin:.2rem;border-radius:1rem;padding:.3rem .65rem}}[data-network-filter][aria-pressed=true]{{font-weight:bold;outline:1px solid currentColor}}</style></head>
 <body><main><h1>Last Watch</h1><nav aria-label="Last Watch"><a href="/matching">Matching</a></nav><p>Matched contacts: <strong>{matched_people}</strong> · Latest run: {escape(result['generated_at'])}{outreach_queue.REFRESH_NOW}</p>
 <p><label><input id="show-handled" type="checkbox"> Show handled and snoozed</label> · <label><input id="show-dismissed" type="checkbox"> Dismissed (<span id="dismissed-count">{sum(1 for p in ordered if (p['platform'], p['url']) in dismissed)}</span>)</label> · <label><input id="show-snoozed" type="checkbox"> Snoozed (<span id="snoozed-count">{sum(1 for person in groups if person in snoozed)}</span>)</label> · <label><input id="show-suggestions" type="checkbox"> Show suggested replies</label> · {outreach_queue.TAG_TOGGLE} <small>Handled and 24-hour snoozes are saved in this browser only; snoozed people are hidden on every device until the snooze ends. Dismiss holds on every device for {result.get('dismiss_days', dismissals.DEFAULT_DAYS)} days.</small> <span id="queue-notice" role="status"></span></p>
 {facebook_invitations_section(result.get('facebook_invitations', []), result.get('facebook_invitations_available'))}{not_connected_section(result.get('not_connected', []))}{watch_prompt.section(result.get('watch_candidates', []), result.get('watch_posts', {}), display_zone, result.get('not_now_days', watch_candidates.LATER_DAYS))}<h2>Posts</h2><p>{len(ordered)} collected posts, grouped by person. People are ordered by their newest collected post. Post dates: {escape(display_zone)}. Coverage varies by network.</p><p>{escape(recent_status)}</p>
@@ -765,7 +785,7 @@ def main(argv=None):
         for item in cards:
             item['route'] = routes.get(item['person'])
     if args.dashboard:
-        view = {**result, 'collected_posts': history, 'routes': routes, 'dismissed': dismissed, 'snoozed': snoozed, 'dismiss_days': args.dismiss_days,
+        view = {**result, 'collected_posts': history, 'person_profiles': person_profiles(people), 'routes': routes, 'dismissed': dismissed, 'snoozed': snoozed, 'dismiss_days': args.dismiss_days,
                 'not_now_days': args.not_now_days, 'watch_candidates': unwatched,  # the page only: never in the email or the saved result
                 'watch_posts': watch_prompt.latest_posts([p for p in history if (p['platform'], p['url']) not in dismissed], direct.get('previews', []))}
         page = dashboard(view, len({person for person, _ in people.values()}), fresh_history, args.display_timezone)
