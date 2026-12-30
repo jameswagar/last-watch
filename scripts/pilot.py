@@ -41,7 +41,8 @@ import watch_prompt
 import watchlist
 
 PLATFORMS = ('facebook', 'bluesky', 'thereal', 'mastodon', 'youtube')
-DISPLAY_SOURCES = ('instagram', *PLATFORMS, 'linkedin', 'x', 'tiktok')
+MAIN_NETWORKS = ('instagram', *(p for p in PLATFORMS if p != 'thereal'), 'linkedin', 'x', 'tiktok')
+DISPLAY_SOURCES = (*MAIN_NETWORKS, 'thereal')
 HISTORY = timedelta(days=lw.DEFAULT_WINDOW_DAYS)  # set from --window-days in main()
 FRESH = timedelta(hours=24)
 DEFAULT_DISPLAY_ZONE = 'America/Los_Angeles'
@@ -217,6 +218,10 @@ def store_context(db, post):
     if not context:
         return
     key = (post['platform'], post['url'])
+    if post['platform'] == 'linkedin' and not context.get('permalink'):
+        previous = db.execute('SELECT context FROM post_context WHERE platform=? AND url=?', key).fetchone()
+        if previous and (permalink := json.loads(previous[0]).get('permalink')):
+            context = {**context, 'permalink': permalink}
     db.execute('INSERT OR REPLACE INTO post_context VALUES (?,?,?)', (*key, json.dumps(context, sort_keys=True)))
     if context.get('shared') or post['platform'] == 'linkedin':  # Facebook keeps its longest (expanded) text instead
         db.execute('UPDATE history SET text=? WHERE platform=? AND url=? AND actor=?', (post['text'], *key, post['actor']))
@@ -469,8 +474,8 @@ def dashboard(result, matched_people, fresh_history, display_zone=DEFAULT_DISPLA
 
     coverage = [f"<li><strong>{escape(row['network'])}</strong> — {escape(row['status'])} · last successful run: {escape(row['last_ok'] or 'none')}</li>"
                 if 'last_ok' in row else f"<li>{escape(row['network'])}: {escape(row['status'])}</li>" for row in coverage_summary(result)]
-    def link_label(item):
-        if item['platform'] == 'linkedin' and '#lw-' in item['url']:
+    def link_label(item, url):
+        if item['platform'] == 'linkedin' and '#lw-' in url:
             return 'LinkedIn activity page (no direct post link)'  # LinkedIn exposes no permalink for this post
         return 'Original post on ' + network_name(item['platform'])
 
@@ -486,11 +491,15 @@ def dashboard(result, matched_people, fresh_history, display_zone=DEFAULT_DISPLA
         highlight = f" · <strong>Highlight: {escape(label)}</strong>" if label else ''
         suggestion = (f"<p data-suggestion hidden><strong>Suggested wording:</strong> {escape(item['opener'])}</p>"
                       if item.get('opener') else '')
+        url = item['url']
+        permalink = (item.get('context') or {}).get('permalink') or ''
+        if item['platform'] == 'linkedin' and re.fullmatch(r'https://lnkd\.in/p/[A-Za-z0-9_-]+/?', permalink):
+            url = permalink
         gone = dismissed.get((item['platform'], item['url']))
         return (f"<article data-update=\"{escape(item['id'], quote=True)}\" data-network=\"{escape(item['platform'], quote=True)}\" data-highlight=\"{int(bool(label))}\"{' data-overflow' if overflow else ''}"
                 f" data-url=\"{escape(item['url'], quote=True)}\" data-name=\"{escape(item['name'], quote=True)}\"{f' data-dismissed={chr(34)}{escape(gone, quote=True)}{chr(34)}' if gone else ''}>"
                 f"<p>{network} · <time datetime=\"{escape(item['at'], quote=True)}\">{day}</time>{highlight}</p>"
-                f"{body}{post_context.render(item, now)}{post_link(item['url'], link_label(item))}"
+                f"{body}{post_context.render(item, now)}{post_link(url, link_label(item, url))}"
                 f"{suggestion}{outreach_queue.post_controls()}</article>")
 
     dismissed = result.get('dismissed', {})
@@ -539,9 +548,11 @@ def dashboard(result, matched_people, fresh_history, display_zone=DEFAULT_DISPLA
                       f'{outreach_queue.PERSON_CONTROLS}'
                       f'{name_note}{outreach_queue.contact_links(routes.get(person))}</header>'
                       f'{"".join(map(card, rows, overflow))}{more}</section>')
+    present_networks = {row['platform'] for row in ordered}
+    filter_order = [p for p in MAIN_NETWORKS if p in present_networks] + sorted(present_networks - set(MAIN_NETWORKS))
     filters = '<button type="button" data-network-filter="" aria-pressed="true">All networks</button> '
     filters += ' '.join(f'<button type="button" data-network-filter="{escape(p, quote=True)}" aria-pressed="false" aria-label="{escape(network_name(p), quote=True)}" title="{escape(network_name(p), quote=True)}">{network_mark(p)}</button>'
-                        for p in DISPLAY_SOURCES if any(row['platform'] == p for row in ordered))
+                        for p in filter_order)
     recent_status = '' if result['items'] else ('No qualifying life updates in the latest samples.' if fresh_history else 'No fresh contact posts available to evaluate.')
     trends = []
     for story in result.get('trending', []):

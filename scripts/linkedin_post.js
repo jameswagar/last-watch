@@ -12,6 +12,33 @@
     return clicked;
   },
 
+  async copyPostLink(item) {
+    const menu = item.querySelector('button[aria-label^="Open control menu for post"]');
+    const clipboard = navigator.clipboard;
+    if (!menu || !clipboard) return '';
+    const visible = () => [...document.querySelectorAll('[role="menuitem"]')].find(
+      el => el.getClientRects().length && /^copy link to post$/i.test(el.innerText.trim())
+    );
+    if (visible()) return ''; // do not use a different post's open menu
+    const ownWrite = Object.getOwnPropertyDescriptor(clipboard, 'writeText');
+    const wait = () => new Promise(resolve => setTimeout(resolve, 50));
+    let copied = '';
+    try {
+      Object.defineProperty(clipboard, 'writeText', {configurable: true, value: async value => { copied = value; }});
+      menu.click();
+      for (let i = 0; !visible() && i < 8; i++) await wait();
+      visible()?.click();
+      for (let i = 0; !copied && i < 8; i++) await wait();
+    } catch {
+      return '';
+    } finally {
+      if (ownWrite) Object.defineProperty(clipboard, 'writeText', ownWrite);
+      else delete clipboard.writeText;
+      if (visible()) menu.click();
+    }
+    return /^https:\/\/lnkd\.in\/p\/[A-Za-z0-9_-]+\/?$/.test(copied) ? copied : '';
+  },
+
   extract(item) {
     const AGE = /^\d+\s?(mo|yr|s|m|h|d|w)\s*•/;
     const STOP = /^(Like|Comment|Repost|Send|Share|\d[\d,]*\s+(reactions?|comments?|reposts?)|[\d,]+)$/;

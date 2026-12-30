@@ -408,6 +408,14 @@ class Pilot(unittest.TestCase):
         article = self.linkedin_html(spoof).split('<article')[1].split('</article>')[0]
         self.assertIn('>evil.example</a>', article)                                                  # never the captured site name
 
+    def test_copied_linkedin_permalink_keeps_saved_post_identity(self):
+        permalink = 'https://lnkd.in/p/example'
+        html = self.linkedin_html({'permalink': permalink})
+        self.assertIn(f'href="{permalink}" target="_blank" rel="noopener noreferrer">Original post on LinkedIn', html)
+        self.assertIn('data-url="https://www.linkedin.com/in/ada-example-1/recent-activity/all/#lw-a"', html)
+        self.assertIn('LinkedIn activity page (no direct post link)',
+                      self.linkedin_html({'permalink': 'https://lnkd.in.evil.example/p/example'}))
+
     def test_the_judge_reads_the_article_title_with_the_post(self):
         post = dict(platform='linkedin', person='Ada', url='https://www.linkedin.com/in/ada/recent-activity/all/#lw-a', at=NOW,
                     text='So proud of her!', context=self.ARTICLE)
@@ -541,6 +549,15 @@ class Pilot(unittest.TestCase):
             self.assertEqual(moved, {('linkedin', base + '#lw-a'): ('linkedin', base + '#lw-b')})
             self.assertEqual(db.execute('SELECT url FROM history ORDER BY url').fetchall(), [(base + '#lw-b',), (base + '#lw-c',)])
             self.assertEqual(db.execute('SELECT url FROM post_context').fetchall(), [(base + '#lw-b',)])
+
+    def test_post_filters_put_custom_sites_after_main_networks(self):
+        posts = [dict(person='ada', name='Ada Example', platform=platform, at=NOW,
+                      text='Hello', url=f'https://example.com/{platform}')
+                 for platform in ('thereal', 'youtube', 'facebook', 'custom-site', 'x')]
+        result = dict(generated_at=NOW, items=[], catch_up=[], coverage={},
+                      trending_status='No news.', collected_posts=posts)
+        filters = re.findall(r'data-network-filter="([^"]*)"', pilot.dashboard(result, 1, []))
+        self.assertEqual(filters, ['', 'facebook', 'youtube', 'x', 'custom-site', 'thereal'])
 
     def test_each_person_block_has_one_sticky_header_with_fold_controls_per_network(self):
         def post(platform, day):

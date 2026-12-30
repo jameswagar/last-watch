@@ -157,13 +157,32 @@ try {
       // LinkedIn exposes no permalinks for most posts. Keep the post's own share link when it has one; otherwise
       // fall back to the person's activity page plus a content fragment so two posts never share one URL. The fragment
       // hashes id_text (the text as read with any article card) so moving cards out of the text kept every saved id.
-      const harvest = `(() => { const lib = ${LINKEDIN_POST}; return Array.from(document.querySelectorAll('[role="listitem"]')).map(item => lib.extract(item)).filter(Boolean); })()`;
+      const harvest = (known, budget) => `(async () => {
+        const lib = ${LINKEDIN_POST};
+        const known = new Set(${JSON.stringify(known)});
+        const posts = [];
+        let attempts = 0;
+        for (const item of document.querySelectorAll('[role="listitem"]')) {
+          const post = lib.extract(item);
+          if (!post?.text || known.has(post.text.slice(0, 200))) continue;
+          known.add(post.text.slice(0, 200));
+          if (!post.link && attempts < ${budget}) {
+            attempts++;
+            const permalink = await lib.copyPostLink(item);
+            if (permalink) post.context = {...post.context, permalink};
+          }
+          posts.push(post);
+        }
+        return {posts, attempts};
+      })()`;
       const expand = `(${LINKEDIN_POST}).expandMore(document)`;
-      const seen = new Map(); let idle = 0;
+      const seen = new Map(); let idle = 0, budget = 8;
       for (let i = 0; i < Number(args['li-scrolls'] ?? 6) && idle < 2; i++) {
         const before = seen.size;
         if (await evalJS(expand)) await delay(900); // press "… more" so posts and shared posts are read in full
-        for (const p of await evalJS(harvest)) if (p.text && !seen.has(p.text.slice(0, 200))) seen.set(p.text.slice(0, 200), p);
+        const batch = await evalJS(harvest([...seen.keys()], budget));
+        budget -= batch.attempts;
+        for (const p of batch.posts) seen.set(p.text.slice(0, 200), p);
         idle = seen.size === before ? idle + 1 : 0;
         await cmd('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 600, y: 500, deltaX: 0, deltaY: 1200 }); await delay(1800);
       }
@@ -182,7 +201,7 @@ try {
       if (gate) return { state: gate };
       await until(() => evalJS(`!!document.querySelector('article[data-testid="tweet"]')`), 15000).catch(() => {});
       const harvest = `(() => { const lib = ${X_POST}; return Array.from(document.querySelectorAll('article[data-testid="tweet"]')).map(a => lib.extract(a)).filter(Boolean); })()`;
-      const seen = new Map(); let idle = 0;
+      const seen = new Map(); let idle = 0, budget = 8;
       for (let i = 0; i < Number(args['x-scrolls'] ?? 6) && idle < 2; i++) {
         const before = seen.size;
         for (const p of await evalJS(harvest)) if (!seen.has(p.url)) seen.set(p.url, p);
@@ -212,7 +231,7 @@ try {
         }
         return out;
       })()`;
-      const seen = new Map(); let idle = 0;
+      const seen = new Map(); let idle = 0, budget = 8;
       await delay(2500);
       for (let i = 0; i < Number(args['fb-scrolls'] ?? 10) && (i < 4 || idle < 3); i++) {
         const before = seen.size;

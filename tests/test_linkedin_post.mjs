@@ -18,6 +18,21 @@ await withFixture(join(here, 'fixtures/linkedin_posts.html'), async ev => {
   await delay(100);
   assert.equal(await ev(`(${lib}).expandMore(document)`), 0);
 
+  assert.equal(await ev(`(async () => {
+    const item = document.getElementById('plain');
+    const button = document.createElement('button');
+    button.setAttribute('aria-label', 'Open control menu for post by Ada');
+    button.onclick = () => {
+      const option = document.createElement('div');
+      option.role = 'menuitem';
+      option.innerText = 'Copy link to post';
+      option.onclick = () => { navigator.clipboard.writeText('https://lnkd.in/p/example'); option.remove(); };
+      item.append(option);
+    };
+    item.append(button);
+    return await (${lib}).copyPostLink(item);
+  })()`), 'https://lnkd.in/p/example');
+
   const reshare = await run('reshare');
   assert.match(reshare.text, /^The whole Acme team is delivering\./);
   assert.match(reshare.text, /And here is the rest of the commentary\.$/);
